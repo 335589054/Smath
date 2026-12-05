@@ -580,10 +580,9 @@ class ChatApi {
                 // 有些中转只认 x-api-key / api-key
                 requestBuilder.header("x-api-key", key)
             }
-            val result = try {
+            val (code, body) = try {
                 modelsClient.newCall(requestBuilder.build()).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    Triple(resp.code, body, null)
+                    resp.code to resp.body?.string().orEmpty()
                 }
             } catch (e: IOException) {
                 val raw = e.message ?: e.javaClass.simpleName
@@ -605,7 +604,6 @@ class ChatApi {
                 }
                 continue
             }
-            val (code, body, _) = result
             if (code in 200..299) {
                 val ids = parseModelIds(body)
                 if (ids.isNotEmpty()) return@withContext ids
@@ -722,16 +720,6 @@ class ChatApi {
             }
         }
         return ids.distinct().sorted()
-    }
-
-    private fun modelsEndpoint(baseUrl: String): String {
-        val base = baseUrl.trim().trimEnd('/')
-        return when {
-            base.endsWith("/models") -> base
-            base.endsWith("/chat/completions") ->
-                base.removeSuffix("/chat/completions") + "/models"
-            else -> "$base/models"
-        }
     }
 
     private fun chatEndpoint(baseUrl: String): String {

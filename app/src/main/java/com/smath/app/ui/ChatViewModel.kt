@@ -77,19 +77,6 @@ data class OrganizeUiState(
     val result: String? = null
 )
 
-/**
- * 拉取远端模型列表的结果。
- * error 非空表示这次没拿到（Key 没填、地址错、服务商不提供 /models），
- * 界面上要如实告诉用户，并保留手动填写的入口。
- */
-data class RemoteModelsResult(
-    val models: List<String> = emptyList(),
-    /** 一句话结论，显示在标题附近。 */
-    val error: String? = null,
-    /** 详细诊断：试过哪些地址、各自返回什么，展开后显示。 */
-    val detail: String? = null
-)
-
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val store = AppStore(application)
     private val api = ChatApi()
