@@ -44,6 +44,12 @@ class ChatApi {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** 拉模型列表用的客户端：15 秒必须返回，避免个别中转站挂住界面。 */
+    private val modelsClient = client.newBuilder()
+        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .build()
+
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun streamChat(
@@ -523,8 +529,201 @@ class ChatApi {
         )
     }
 
+    /**
+     * 拉取服务商支持的模型列表（OpenAI 兼容的 GET {baseUrl}/models）。
+     *
+     * 参考 RikkaHub 的做法：不再让用户手动抄模型名，直接问服务商要。
+     * 各家的返回格式略有差别，这里都兼容一下：
+     * - OpenAI 风格：{"data":[{"id":"gpt-4o",...}]}
+     * - Anthropic 风格：{"data":[{"id":"claude-3-5-sonnet",...}]}
+     * - Gemini 风格：{"models":[{"name":"models/gemini-1.5-pro",...}]}
+     * - 部分中转站直接返回数组：[{"id":"xxx"}] 或 ["xxx"]
+     * - 少数只给 id 字符串的：{"data":["xxx"]}
+     *
+     * 中转站常有两种坑，所以这里会按候选地址依次尝试：
+     * 1. Base URL 填的是站点根地址（没带 /v1），真实接口在 /v1/models；
+     * 2. 有的中转只实现 /models，有的只实现 /v1/models。
+     * 全部失败时把「试过哪些地址 + 各自返回什么」原样带回去，方便定位。
+     */
+    suspend fun listModels(provider: ProviderConfig): List<String> = withContext(Dispatchers.IO) {
+        val baseUrl = provider.baseUrl.trim()
+        if (baseUrl.isBlank()) {
+            throw ApiCallException(
+                ApiErrorInfo(
+                    code = 0,
+                    label = "还没填 Base URL",
+                    summary = "要先填好 Base URL，才能自动获取模型列表。",
+                    detail = "例如 https://api.deepseek.com/v1",
+                    retryable = false
+                )
+            )
+        }
+        val key = provider.apiKey.trim()
+        val candidates = modelEndpointCandidates(baseUrl)
+        val tried = mutableListOf<String>()
+        var firstError: ApiErrorInfo? = null
+        var emptyOk: String? = null
+
+        for (url in candidates) {
+            val requestBuilder = try {
+                Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Smath/${provider.kind}")
+                    .get()
+            } catch (t: Throwable) {
+                tried += "$url → 地址格式不正确"
+                continue
+            }
+            if (key.isNotEmpty()) {
+                requestBuilder.header("Authorization", "Bearer $key")
+                // 有些中转只认 x-api-key / api-key
+                requestBuilder.header("x-api-key", key)
+            }
+            val (code, body) = try {
+                modelsClient.newCall(requestBuilder.build()).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty()
+                }
+            } catch (e: IOException) {
+                val raw = e.message ?: e.javaClass.simpleName
+                val isCleartext = raw.contains("CLEARTEXT", ignoreCase = true)
+                tried += "$url → 网络错误：" +
+                    if (isCleartext) "$raw（系统禁止明文 HTTP）" else raw
+                if (firstError == null) {
+                    firstError = if (isCleartext) {
+                        ApiErrorInfo(
+                            code = 0,
+                            label = "被系统拦截了明文 HTTP",
+                            summary = "Android 默认不允许 http:// 明文请求，所以这个地址没能发出去。",
+                            detail = "这一版已经放开明文流量，请确认装的是最新包；仍失败就把 http 换成 https 再试。",
+                            retryable = false
+                        )
+                    } else {
+                        ApiErrorCatalog.fromThrowable(e)
+                    }
+                }
+                continue
+            }
+            if (code in 200..299) {
+                val ids = parseModelIds(body)
+                if (ids.isNotEmpty()) return@withContext ids
+                // 通了但没解析出模型：记住这个地址，继续试下一个
+                emptyOk = url
+                tried += "$url → HTTP $code，但没解析出模型（返回片段：${snippet(body)}）"
+                continue
+            }
+            tried += "$url → HTTP $code：${snippet(body)}"
+            if (firstError == null) {
+                firstError = ApiErrorCatalog.fromHttp(code, body)
+            }
+            // 401/403 说明地址是对的、只是 Key 有问题，没必要再试别的路径
+            if (code == 401 || code == 403) break
+        }
+
+        // 全都没拿到：把诊断信息原样抛给界面
+        val base = firstError ?: ApiErrorInfo(
+            code = 0,
+            label = "没能获取模型列表",
+            summary = "所有候选地址都没有返回可用的模型列表。",
+            detail = "",
+            retryable = true
+        )
+        val diagnostic = buildString {
+            appendLine("试过的地址：")
+            tried.forEach { appendLine("· $it") }
+            if (emptyOk != null) {
+                appendLine()
+                append("提示：$emptyOk 返回了 200，但内容里没有模型列表，可能这个站点不提供 /models。")
+            } else {
+                append("提示：如果 Base URL 已经带了 /v1，就不要再重复；若站点确实不提供 /models，请用手动输入。")
+            }
+        }
+        throw ApiCallException(
+            base.copy(
+                summary = base.summary,
+                detail = if (base.detail.isBlank()) diagnostic else base.detail + "\n\n" + diagnostic
+            )
+        )
+    }
+
+    /**
+     * 版本段统一小写：很多中转只认 /v1，用户手填成 /V1 会 404。
+     * 只动路径里紧跟斜杠的版本段（v1、V1、v2beta 这类），域名和 query 不碰。
+     */
+    private fun normalizeVersionSegment(url: String): String =
+        url.replace(Regex("""(?i)(?<=/)v(\d+)(?=/|$)""")) { m ->
+            "v" + m.groupValues[1]
+        }
+
+    /** 生成要尝试的模型列表地址，按命中概率排序。 */
+    private fun modelEndpointCandidates(rawBaseUrl: String): List<String> {
+        val base = normalizeVersionSegment(rawBaseUrl.trim().trimEnd('/'))
+        val list = mutableListOf<String>()
+        when {
+            base.endsWith("/models") -> list += base
+            base.endsWith("/chat/completions") ->
+                list += base.removeSuffix("/chat/completions") + "/models"
+            else -> {
+                list += "$base/models"
+                // 站点根地址（没带版本号）时，真实接口通常在 /v1/models
+                if (!Regex(""".*/v\d+$""").matches(base)) {
+                    list += "$base/v1/models"
+                    list += "$base/api/v1/models"
+                }
+            }
+        }
+        return list.distinct()
+    }
+
+    private fun snippet(body: String, limit: Int = 160): String {
+        val flat = body.replace(Regex("\\s+"), " ").trim()
+        return if (flat.length <= limit) flat else flat.take(limit) + "…"
+    }
+
+
+    /** 从各种风格的 /models 响应里抽出模型 id，去重后按名称排序。 */
+    private fun parseModelIds(body: String): List<String> {
+        val text = body.trim()
+        if (text.isEmpty()) return emptyList()
+        val root = try {
+            JsonParser.parseString(text)
+        } catch (e: Throwable) {
+            return emptyList()
+        }
+        val ids = mutableListOf<String>()
+        fun takeId(element: JsonElement) {
+            when {
+                element.isJsonPrimitive -> element.asString.trim().let { if (it.isNotEmpty()) ids += it }
+                element.isJsonObject -> {
+                    val obj = element.asJsonObject
+                    val id = obj.stringOrNull("id")
+                        ?: obj.stringOrNull("name")
+                        ?: obj.stringOrNull("model")
+                        ?: return
+                    // Gemini 返回的是 "models/gemini-1.5-pro"，去掉前缀
+                    val cleaned = id.trim().removePrefix("models/")
+                    if (cleaned.isNotEmpty()) ids += cleaned
+                }
+            }
+        }
+        fun takeArray(array: JsonArray) {
+            array.forEach { takeId(it) }
+        }
+        when {
+            root.isJsonArray -> takeArray(root.asJsonArray)
+            root.isJsonObject -> {
+                val obj = root.asJsonObject
+                val container = obj.arrayOrNull("data")
+                    ?: obj.arrayOrNull("models")
+                    ?: obj.arrayOrNull("results")
+                if (container != null) takeArray(container)
+            }
+        }
+        return ids.distinct().sorted()
+    }
+
     private fun chatEndpoint(baseUrl: String): String {
-        val base = baseUrl.trim().trimEnd('/')
+        val base = normalizeVersionSegment(baseUrl.trim().trimEnd('/'))
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -23,11 +24,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +52,7 @@ fun ModelPickerSheet(
     onManage: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -86,8 +93,34 @@ fun ModelPickerSheet(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp),
+                singleLine = true,
+                label = { Text("搜索模型") },
+                placeholder = { Text("输入关键词过滤，例如 deepseek") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.width(18.dp)
+                    )
+                },
+                shape = RoundedCornerShape(13.dp)
+            )
+            Spacer(Modifier.height(6.dp))
             settings.providers.forEach { provider ->
                 val color = providerKindColor(provider.kind)
+                val visibleModels = remember(provider.models, query) {
+                    val q = query.trim()
+                    if (q.isEmpty()) provider.models
+                    else provider.models.filter { it.contains(q, ignoreCase = true) }
+                }
+                // 搜索时把没有命中的服务商整块隐藏，列表更清爽。
+                if (visibleModels.isEmpty() && query.isNotBlank()) return@forEach
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -122,7 +155,7 @@ fun ModelPickerSheet(
                             }
                         }
                     }
-                    provider.models.forEach { model ->
+                    visibleModels.forEach { model ->
                         val active = settings.activeProviderId == provider.id && settings.activeModel == model
                         Row(
                             modifier = Modifier

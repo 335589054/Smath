@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,8 +42,11 @@ import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Key
@@ -980,6 +985,7 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderSetupDialog(
     onDismiss: () -> Unit,
@@ -989,9 +995,29 @@ private fun ProviderSetupDialog(
     var baseUrl by remember { mutableStateOf("") }
     var modelsText by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
+    var showManual by remember { mutableStateOf(false) }
+    var showFetch by remember { mutableStateOf(false) }
     val models = parseModels(modelsText)
     val urlFilled = baseUrl.isNotBlank()
     val canSubmit = urlFilled && models.isNotEmpty()
+
+    if (showFetch) {
+        ModelFetchSheet(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            kind = "custom",
+            selected = models,
+            onDismiss = { showFetch = false },
+            onConfirm = { picked ->
+                modelsText = picked.joinToString("\n")
+                showFetch = false
+            },
+            onManualInput = {
+                showFetch = false
+                showManual = true
+            }
+        )
+    }
 
     SmathDialog(
         title = "添加服务商",
@@ -1040,18 +1066,6 @@ private fun ProviderSetupDialog(
         )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
-            value = modelsText,
-            onValueChange = { modelsText = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("模型") },
-            placeholder = { Text("每行一个，例如 deepseek-v3") },
-            minLines = 2,
-            maxLines = 4,
-            shape = RoundedCornerShape(13.dp),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it },
             modifier = Modifier.fillMaxWidth(),
@@ -1069,6 +1083,107 @@ private fun ProviderSetupDialog(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             shape = RoundedCornerShape(13.dp)
         )
+        Spacer(Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "模型",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    if (models.isEmpty()) "还没选择模型" else "已选 ${models.size} 个",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedButton(
+                onClick = { showFetch = true },
+                shape = CircleShape,
+                enabled = urlFilled
+            ) {
+                Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text("获取模型列表")
+            }
+        }
+        if (models.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                models.forEach { model ->
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                model,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "移除 $model",
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable {
+                                        modelsText = models.filterNot { it == model }
+                                            .joinToString("\n")
+                                    },
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showManual) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = modelsText,
+                onValueChange = { modelsText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("手动输入模型") },
+                placeholder = { Text("每行一个，例如 deepseek-v3") },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(13.dp),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace
+                )
+            )
+        } else {
+            TextButton(
+                onClick = { showManual = true },
+                contentPadding = PaddingValues(horizontal = 2.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("手动输入模型名", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
@@ -1162,10 +1277,38 @@ private fun ProviderCard(
     onDelete: () -> Unit
 ) {
     var revealKey by remember(provider.id) { mutableStateOf(false) }
+    var showFetch by remember(provider.id) { mutableStateOf(false) }
+    var showManual by remember(provider.id) { mutableStateOf(false) }
     var modelsText by remember(provider.id) {
         mutableStateOf(provider.models.joinToString("\n"))
     }
     val color = providerKindColor(provider.kind)
+
+    if (showFetch) {
+        ModelFetchSheet(
+            provider = provider,
+            selected = provider.models,
+            onDismiss = { showFetch = false },
+            onConfirm = { picked ->
+                showFetch = false
+                modelsText = picked.joinToString("\n")
+                onUpdate(
+                    provider.copy(
+                        models = picked,
+                        defaultModel = when {
+                            picked.isEmpty() -> ""
+                            picked.contains(provider.defaultModel) -> provider.defaultModel
+                            else -> picked.first()
+                        }
+                    )
+                )
+            },
+            onManualInput = {
+                showFetch = false
+                showManual = true
+            }
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1345,30 +1488,89 @@ private fun ProviderCard(
                     )
 
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = modelsText,
-                        onValueChange = { text ->
-                            modelsText = text
-                            val models = parseModels(text)
-                            onUpdate(
-                                provider.copy(
-                                    models = models,
-                                    defaultModel = when {
-                                        models.isEmpty() -> ""
-                                        models.contains(provider.defaultModel) -> provider.defaultModel
-                                        else -> models.first()
-                                    }
-                                )
-                            )
-                        },
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("模型列表") },
-                        placeholder = { Text("每行一个，或用逗号分隔") },
-                        minLines = 2,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(13.dp),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-                    )
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "模型列表",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                if (provider.models.isEmpty()) {
+                                    "还没选择模型"
+                                } else {
+                                    "共 ${provider.models.size} 个，点击可切换"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showFetch = true },
+                            shape = CircleShape,
+                            enabled = provider.baseUrl.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("获取模型列表", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (showManual) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = modelsText,
+                            onValueChange = { text ->
+                                modelsText = text
+                                val parsed = parseModels(text)
+                                onUpdate(
+                                    provider.copy(
+                                        models = parsed,
+                                        defaultModel = when {
+                                            parsed.isEmpty() -> ""
+                                            parsed.contains(provider.defaultModel) -> provider.defaultModel
+                                            else -> parsed.first()
+                                        }
+                                    )
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("手动输入模型") },
+                            placeholder = { Text("每行一个，或用逗号分隔") },
+                            minLines = 2,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(13.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace
+                            )
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            onClick = { showManual = false },
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) { Text("收起手动输入", style = MaterialTheme.typography.labelMedium) }
+                    } else {
+                        TextButton(
+                            onClick = { showManual = true },
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("手动编辑", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
 
                     val models = provider.models
                     if (models.isNotEmpty()) {
