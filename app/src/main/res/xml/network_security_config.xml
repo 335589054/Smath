@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Smath 是「任意 OpenAI 兼容接口」的客户端，用户经常把中转/本地模型服务
+    （one-api、new-api、Ollama、LM Studio 等）跑在 http://127.0.0.1:xxxx
+    或局域网 http://192.168.x.x 上。targetSdk 35 在 Android 9+ 会默认拦截明文
+    HTTP，导致这类接口直接抛：
+        CLEARTEXT communication to 127.0.0.1 not permitted by network security policy
+    因此这里显式允许明文流量；HTTPS 证书校验仍然沿用系统信任链，不做任何放宽。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

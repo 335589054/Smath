@@ -586,9 +586,22 @@ class ChatApi {
                     Triple(resp.code, body, null)
                 }
             } catch (e: IOException) {
-                tried += "$url → 网络错误：${e.message ?: e.javaClass.simpleName}"
+                val raw = e.message ?: e.javaClass.simpleName
+                val isCleartext = raw.contains("CLEARTEXT", ignoreCase = true)
+                tried += "$url → 网络错误：" +
+                    if (isCleartext) "$raw（系统禁止明文 HTTP）" else raw
                 if (firstError == null) {
-                    firstError = ApiErrorCatalog.fromThrowable(e)
+                    firstError = if (isCleartext) {
+                        ApiErrorInfo(
+                            code = 0,
+                            label = "被系统拦截了明文 HTTP",
+                            summary = "Android 默认不允许 http:// 明文请求，所以这个地址没能发出去。",
+                            detail = "这一版已经放开明文流量，请确认装的是最新包；仍失败就把 http 换成 https 再试。",
+                            retryable = false
+                        )
+                    } else {
+                        ApiErrorCatalog.fromThrowable(e)
+                    }
                 }
                 continue
             }
@@ -635,9 +648,18 @@ class ChatApi {
         )
     }
 
+    /**
+     * 版本段统一小写：很多中转只认 /v1，用户手填成 /V1 会 404。
+     * 只动路径里紧跟斜杠的版本段（v1、V1、v2beta 这类），域名和 query 不碰。
+     */
+    private fun normalizeVersionSegment(url: String): String =
+        url.replace(Regex("""(?i)(?<=/)v(\d+)(?=/|$)""")) { m ->
+            "v" + m.groupValues[1]
+        }
+
     /** 生成要尝试的模型列表地址，按命中概率排序。 */
-    private fun modelEndpointCandidates(baseUrl: String): List<String> {
-        val base = baseUrl.trim().trimEnd('/')
+    private fun modelEndpointCandidates(rawBaseUrl: String): List<String> {
+        val base = normalizeVersionSegment(rawBaseUrl.trim().trimEnd('/'))
         val list = mutableListOf<String>()
         when {
             base.endsWith("/models") -> list += base
@@ -713,7 +735,7 @@ class ChatApi {
     }
 
     private fun chatEndpoint(baseUrl: String): String {
-        val base = baseUrl.trim().trimEnd('/')
+        val base = normalizeVersionSegment(baseUrl.trim().trimEnd('/'))
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
 
