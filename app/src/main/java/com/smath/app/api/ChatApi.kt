@@ -44,6 +44,12 @@ class ChatApi {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** 拉模型列表用的客户端：15 秒必须返回，避免个别中转站挂住界面。 */
+    private val modelsClient = client.newBuilder()
+        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .build()
+
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun streamChat(
@@ -521,6 +527,111 @@ class ChatApi {
                 ?: "",
             date = obj.stringOrNull("date").orEmpty()
         )
+    }
+
+    /**
+     * 拉取服务商支持的模型列表（OpenAI 兼容的 GET {baseUrl}/models）。
+     *
+     * 参考 RikkaHub 的做法：不再让用户手动抄模型名，直接问服务商要。
+     * 各家的返回格式略有差别，这里都兼容一下：
+     * - OpenAI 风格：{"data":[{"id":"gpt-4o",...}]}
+     * - Anthropic 风格：{"data":[{"id":"claude-3-5-sonnet",...}]}
+     * - Gemini 风格：{"models":[{"name":"models/gemini-1.5-pro",...}]}
+     * - 部分中转站直接返回数组：[{"id":"xxx"}] 或 ["xxx"]
+     * - 少数只给 id 字符串的：{"data":["xxx"]}
+     */
+    suspend fun listModels(provider: ProviderConfig): List<String> = withContext(Dispatchers.IO) {
+        val baseUrl = provider.baseUrl.trim()
+        if (baseUrl.isBlank()) {
+            throw ApiCallException(
+                ApiErrorInfo(
+                    code = 0,
+                    label = "还没填 Base URL",
+                    summary = "要先填好 Base URL，才能自动获取模型列表。",
+                    detail = "例如 https://api.deepseek.com/v1",
+                    retryable = false
+                )
+            )
+        }
+        val requestBuilder = Request.Builder()
+            .url(modelsEndpoint(baseUrl))
+            .header("Accept", "application/json")
+            .get()
+        val key = provider.apiKey.trim()
+        if (key.isNotEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $key")
+            // 有些中转只认 x-api-key
+            requestBuilder.header("x-api-key", key)
+            // Google 系用 query 传 key
+            if (provider.kind == "google") {
+                requestBuilder.url(
+                    modelsEndpoint(baseUrl) + (if (modelsEndpoint(baseUrl).contains('?')) "&" else "?") + "key=" + key
+                )
+            }
+        }
+        val response = try {
+            modelsClient.newCall(requestBuilder.build()).execute()
+        } catch (e: IOException) {
+            throw ApiCallException(ApiErrorCatalog.fromThrowable(e))
+        }
+        response.use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ApiCallException(ApiErrorCatalog.fromHttp(resp.code, body))
+            }
+            parseModelIds(body)
+        }
+    }
+
+    /** 从各种风格的 /models 响应里抽出模型 id，去重后按名称排序。 */
+    private fun parseModelIds(body: String): List<String> {
+        val text = body.trim()
+        if (text.isEmpty()) return emptyList()
+        val root = try {
+            JsonParser.parseString(text)
+        } catch (e: Throwable) {
+            return emptyList()
+        }
+        val ids = mutableListOf<String>()
+        fun takeId(element: JsonElement) {
+            when {
+                element.isJsonPrimitive -> element.asString.trim().let { if (it.isNotEmpty()) ids += it }
+                element.isJsonObject -> {
+                    val obj = element.asJsonObject
+                    val id = obj.stringOrNull("id")
+                        ?: obj.stringOrNull("name")
+                        ?: obj.stringOrNull("model")
+                        ?: return
+                    // Gemini 返回的是 "models/gemini-1.5-pro"，去掉前缀
+                    val cleaned = id.trim().removePrefix("models/")
+                    if (cleaned.isNotEmpty()) ids += cleaned
+                }
+            }
+        }
+        fun takeArray(array: JsonArray) {
+            array.forEach { takeId(it) }
+        }
+        when {
+            root.isJsonArray -> takeArray(root.asJsonArray)
+            root.isJsonObject -> {
+                val obj = root.asJsonObject
+                val container = obj.arrayOrNull("data")
+                    ?: obj.arrayOrNull("models")
+                    ?: obj.arrayOrNull("results")
+                if (container != null) takeArray(container)
+            }
+        }
+        return ids.distinct().sorted()
+    }
+
+    private fun modelsEndpoint(baseUrl: String): String {
+        val base = baseUrl.trim().trimEnd('/')
+        return when {
+            base.endsWith("/models") -> base
+            base.endsWith("/chat/completions") ->
+                base.removeSuffix("/chat/completions") + "/models"
+            else -> "$base/models"
+        }
     }
 
     private fun chatEndpoint(baseUrl: String): String {
