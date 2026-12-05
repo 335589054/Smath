@@ -539,6 +539,11 @@ class ChatApi {
      * - Gemini 风格：{"models":[{"name":"models/gemini-1.5-pro",...}]}
      * - 部分中转站直接返回数组：[{"id":"xxx"}] 或 ["xxx"]
      * - 少数只给 id 字符串的：{"data":["xxx"]}
+     *
+     * 中转站常有两种坑，所以这里会按候选地址依次尝试：
+     * 1. Base URL 填的是站点根地址（没带 /v1），真实接口在 /v1/models；
+     * 2. 有的中转只实现 /models，有的只实现 /v1/models。
+     * 全部失败时把「试过哪些地址 + 各自返回什么」原样带回去，方便定位。
      */
     suspend fun listModels(provider: ProviderConfig): List<String> = withContext(Dispatchers.IO) {
         val baseUrl = provider.baseUrl.trim()
@@ -553,35 +558,108 @@ class ChatApi {
                 )
             )
         }
-        val requestBuilder = Request.Builder()
-            .url(modelsEndpoint(baseUrl))
-            .header("Accept", "application/json")
-            .get()
         val key = provider.apiKey.trim()
-        if (key.isNotEmpty()) {
-            requestBuilder.header("Authorization", "Bearer $key")
-            // 有些中转只认 x-api-key
-            requestBuilder.header("x-api-key", key)
-            // Google 系用 query 传 key
-            if (provider.kind == "google") {
-                requestBuilder.url(
-                    modelsEndpoint(baseUrl) + (if (modelsEndpoint(baseUrl).contains('?')) "&" else "?") + "key=" + key
-                )
+        val candidates = modelEndpointCandidates(baseUrl)
+        val tried = mutableListOf<String>()
+        var firstError: ApiErrorInfo? = null
+        var emptyOk: String? = null
+
+        for (url in candidates) {
+            val requestBuilder = try {
+                Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Smath/${provider.kind}")
+                    .get()
+            } catch (t: Throwable) {
+                tried += "$url → 地址格式不正确"
+                continue
+            }
+            if (key.isNotEmpty()) {
+                requestBuilder.header("Authorization", "Bearer $key")
+                // 有些中转只认 x-api-key / api-key
+                requestBuilder.header("x-api-key", key)
+            }
+            val result = try {
+                modelsClient.newCall(requestBuilder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    Triple(resp.code, body, null)
+                }
+            } catch (e: IOException) {
+                tried += "$url → 网络错误：${e.message ?: e.javaClass.simpleName}"
+                if (firstError == null) {
+                    firstError = ApiErrorCatalog.fromThrowable(e)
+                }
+                continue
+            }
+            val (code, body, _) = result
+            if (code in 200..299) {
+                val ids = parseModelIds(body)
+                if (ids.isNotEmpty()) return@withContext ids
+                // 通了但没解析出模型：记住这个地址，继续试下一个
+                emptyOk = url
+                tried += "$url → HTTP $code，但没解析出模型（返回片段：${snippet(body)}）"
+                continue
+            }
+            tried += "$url → HTTP $code：${snippet(body)}"
+            if (firstError == null) {
+                firstError = ApiErrorCatalog.fromHttp(code, body)
+            }
+            // 401/403 说明地址是对的、只是 Key 有问题，没必要再试别的路径
+            if (code == 401 || code == 403) break
+        }
+
+        // 全都没拿到：把诊断信息原样抛给界面
+        val base = firstError ?: ApiErrorInfo(
+            code = 0,
+            label = "没能获取模型列表",
+            summary = "所有候选地址都没有返回可用的模型列表。",
+            detail = "",
+            retryable = true
+        )
+        val diagnostic = buildString {
+            appendLine("试过的地址：")
+            tried.forEach { appendLine("· $it") }
+            if (emptyOk != null) {
+                appendLine()
+                append("提示：$emptyOk 返回了 200，但内容里没有模型列表，可能这个站点不提供 /models。")
+            } else {
+                append("提示：如果 Base URL 已经带了 /v1，就不要再重复；若站点确实不提供 /models，请用手动输入。")
             }
         }
-        val response = try {
-            modelsClient.newCall(requestBuilder.build()).execute()
-        } catch (e: IOException) {
-            throw ApiCallException(ApiErrorCatalog.fromThrowable(e))
-        }
-        response.use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw ApiCallException(ApiErrorCatalog.fromHttp(resp.code, body))
-            }
-            parseModelIds(body)
-        }
+        throw ApiCallException(
+            base.copy(
+                summary = base.summary,
+                detail = if (base.detail.isBlank()) diagnostic else base.detail + "\n\n" + diagnostic
+            )
+        )
     }
+
+    /** 生成要尝试的模型列表地址，按命中概率排序。 */
+    private fun modelEndpointCandidates(baseUrl: String): List<String> {
+        val base = baseUrl.trim().trimEnd('/')
+        val list = mutableListOf<String>()
+        when {
+            base.endsWith("/models") -> list += base
+            base.endsWith("/chat/completions") ->
+                list += base.removeSuffix("/chat/completions") + "/models"
+            else -> {
+                list += "$base/models"
+                // 站点根地址（没带版本号）时，真实接口通常在 /v1/models
+                if (!Regex(""".*/v\d+$""").matches(base)) {
+                    list += "$base/v1/models"
+                    list += "$base/api/v1/models"
+                }
+            }
+        }
+        return list.distinct()
+    }
+
+    private fun snippet(body: String, limit: Int = 160): String {
+        val flat = body.replace(Regex("\\s+"), " ").trim()
+        return if (flat.length <= limit) flat else flat.take(limit) + "…"
+    }
+
 
     /** 从各种风格的 /models 响应里抽出模型 id，去重后按名称排序。 */
     private fun parseModelIds(body: String): List<String> {

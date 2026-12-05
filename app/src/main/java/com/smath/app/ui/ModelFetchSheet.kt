@@ -2,6 +2,8 @@ package com.smath.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,8 +61,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.smath.app.api.ApiCallException
+import com.smath.app.api.ChatApi
 import com.smath.app.data.ProviderConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 从服务商拉取模型列表后勾选（参考 RikkaHub 的 ModelPicker）。
@@ -78,14 +83,22 @@ fun ModelFetchSheet(
     kind: String,
     /** 已经选中的模型（打开时勾上）。 */
     selected: List<String>,
+    /**
+     * 真正去拉列表的函数。默认走 ChatApi，
+     * 由调用方注入是为了避免在 Dialog/BottomSheet 里再取一次 ViewModel——
+     * 那里的 ViewModelStoreOwner 不可靠，AndroidViewModel 会拿不到 Application。
+     */
+    fetcher: suspend (baseUrl: String, apiKey: String, kind: String) -> RemoteModelsResult =
+        { u, k, kd -> defaultModelFetcher(u, k, kd) },
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit,
     onManualInput: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val viewModel = viewModel<ChatViewModel>()
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorDetail by remember { mutableStateOf<String?>(null) }
+    var showDetail by remember { mutableStateOf(false) }
     var remote by remember { mutableStateOf<List<String>>(emptyList()) }
     var refreshKey by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
@@ -95,9 +108,12 @@ fun ModelFetchSheet(
     LaunchedEffect(baseUrl, apiKey, kind, refreshKey) {
         loading = true
         error = null
-        val result = viewModel.fetchRemoteModels(baseUrl, apiKey, kind)
+        errorDetail = null
+        showDetail = false
+        val result = fetcher(baseUrl, apiKey, kind)
         remote = result.models
         error = result.error
+        errorDetail = result.detail
         loading = false
     }
 
@@ -223,8 +239,39 @@ fun ModelFetchSheet(
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!errorDetail.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { showDetail = !showDetail },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    if (showDetail) "收起诊断信息" else "查看诊断信息",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            if (showDetail) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        errorDetail.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.22f).dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(9.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            "常见原因：Key 还没填 / Base URL 不对 / 这个服务商不提供 /models 接口。可以直接手动输入模型名。",
+                            "常见原因：Base URL 少了或多了 /v1、Key 不对、这个服务商不提供 /models 接口。可以直接手动输入模型名。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(top = 6.dp)
@@ -413,4 +460,47 @@ fun ModelFetchSheet(
         onConfirm = onConfirm,
         onManualInput = onManualInput
     )
+}
+
+/**
+ * 默认的模型列表拉取实现：不依赖 ViewModel，直接调 ChatApi。
+ * Base URL 缺协议时自动补 https://（和设置里添加服务商的行为一致）。
+ */
+suspend fun defaultModelFetcher(
+    baseUrl: String,
+    apiKey: String,
+    kind: String
+): RemoteModelsResult = withContext(Dispatchers.IO) {
+    val raw = baseUrl.trim()
+    if (raw.isEmpty()) {
+        return@withContext RemoteModelsResult(error = "请先填写 Base URL")
+    }
+    val url = when {
+        raw.startsWith("http://", ignoreCase = true) -> raw
+        raw.startsWith("https://", ignoreCase = true) -> raw
+        else -> "https://$raw"
+    }
+    try {
+        val models = ChatApi().listModels(
+            ProviderConfig(
+                id = "probe",
+                name = "probe",
+                baseUrl = url,
+                apiKey = apiKey.trim(),
+                kind = kind
+            )
+        )
+        if (models.isEmpty()) {
+            RemoteModelsResult(error = "服务商没有返回任何模型，可以手动填写")
+        } else {
+            RemoteModelsResult(models = models)
+        }
+    } catch (e: ApiCallException) {
+        RemoteModelsResult(
+            error = e.info.summary.ifBlank { e.info.label },
+            detail = e.info.detail.ifBlank { e.info.raw }.ifBlank { null }
+        )
+    } catch (e: Throwable) {
+        RemoteModelsResult(error = "获取模型列表失败", detail = e.message)
+    }
 }

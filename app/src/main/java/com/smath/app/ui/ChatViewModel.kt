@@ -84,7 +84,10 @@ data class OrganizeUiState(
  */
 data class RemoteModelsResult(
     val models: List<String> = emptyList(),
-    val error: String? = null
+    /** 一句话结论，显示在标题附近。 */
+    val error: String? = null,
+    /** 详细诊断：试过哪些地址、各自返回什么，展开后显示。 */
+    val detail: String? = null
 )
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -1056,43 +1059,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
         updateData { it.copy(settings = it.settings.copy(providers = it.settings.providers + provider)) }
         return provider.id
-    }
-
-    /**
-     * 从服务商拉取可用模型列表（GET {baseUrl}/models）。
-     * 失败不抛异常，把原因回传给界面显示，用户可以继续手动填模型名。
-     */
-    suspend fun fetchRemoteModels(
-        baseUrl: String,
-        apiKey: String,
-        kind: String = "custom"
-    ): RemoteModelsResult = withContext(Dispatchers.IO) {
-        val url = normalizeBaseUrl(baseUrl)
-        if (url.isBlank()) {
-            return@withContext RemoteModelsResult(error = "请先填写 Base URL")
-        }
-        try {
-            val models = api.listModels(
-                ProviderConfig(
-                    id = "probe",
-                    name = "probe",
-                    baseUrl = url,
-                    apiKey = apiKey.trim(),
-                    kind = kind
-                )
-            )
-            if (models.isEmpty()) {
-                RemoteModelsResult(error = "服务商没有返回任何模型，可以手动填写")
-            } else {
-                RemoteModelsResult(models = models)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ApiCallException) {
-            RemoteModelsResult(error = e.info.summary.ifBlank { e.info.label })
-        } catch (e: Throwable) {
-            RemoteModelsResult(error = e.message ?: "获取模型列表失败")
-        }
     }
 
     private fun normalizeBaseUrl(raw: String): String {
