@@ -268,7 +268,7 @@ fun ChatScreen(
     // 生成结束时只对齐一次底部；平时的高度位移由同步锚点补偿处理，不再循环贴底。
     LaunchedEffect(streaming == null, active?.id) {
         if (streaming != null) return@LaunchedEffect
-        if (!stickToBottom || userDragging) return@LaunchedEffect
+        if (!stickToBottom || userDragging || listState.isScrollInProgress) return@LaunchedEffect
         pinToBottom()
     }
 
@@ -286,7 +286,12 @@ fun ChatScreen(
         snapshotFlow { listState.isScrollInProgress }
             .drop(1) // 跳过初始值，避免刚进入会话就被判定成“用户滚过”
             .collect { scrolling ->
-                if (!scrolling) stickToBottom = !listState.canScrollForward
+                if (!scrolling) {
+                    stickToBottom = !listState.canScrollForward
+                    // 惯性结束时若确实停在底部才对齐一次（覆盖“生成结束发生在惯性
+                    // 滑动期间”的情形）；停在历史中间绝不贴底。
+                    if (stickToBottom) pinToBottom()
+                }
             }
     }
 
@@ -328,6 +333,14 @@ fun ChatScreen(
             if (!autoFollowAllowed()) return@collect
             if (!settings.autoFollowStreaming && streaming != null) return@collect
             withFrameNanos { }
+            // 抬手(DragInteraction.Stop)与惯性启动之间有一帧 isScrollInProgress=false
+            // 的空窗：旧代码在空窗里通过判定、挂起一帧后才贴底，正好把刚起跳的惯性
+            // 滑动拽回对话结尾——日志里 JUMP idx 1->3 off 8244->2770 scrolling=true
+            // 且 stick=true 就是这一次误贴底。挂起之后必须重新判定。
+            if (!autoFollowAllowed()) return@collect
+            // 非生成期只有真的停在底部才允许对齐；惯性刚结束停在历史中间时，
+            // stickToBottom 可能还是上一轮留下的 true，不能据此贴底。
+            if (streaming == null && listState.canScrollForward) return@collect
             pinToBottom()
         }
     }
