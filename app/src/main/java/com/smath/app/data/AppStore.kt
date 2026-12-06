@@ -57,8 +57,12 @@ class AppStore(private val context: Context) {
         if (settings.providers.isEmpty()) {
             settings = settings.copy(providers = defaultProviders())
         }
-        // 旧版本内置过 APIGoto 预设；现在只保留 DeepSeek 官方和 ChatGPT。
-        val providers = settings.providers.filterNot { it.id == "apigoto" }
+        // 旧版本内置过 APIGoto 与 ChatGPT/OpenAI 预设；3.0 起只保留 DeepSeek 官方，
+        // 其他服务商由用户自己添加。未填 Key 的旧内置项直接移除，填过 Key 的保留。
+        val providers = settings.providers
+            .filterNot { it.id == "apigoto" }
+            .filterNot { it.id == "chatgpt" && it.apiKey.isBlank() }
+            .filterNot { isLegacyBuiltInOpenAiProvider(it) }
             .ifEmpty { defaultProviders() }
         settings = if (settings.activeProviderId == "apigoto") {
             settings.copy(
@@ -98,6 +102,21 @@ class AppStore(private val context: Context) {
             thinkingLevel = settings.thinking,
             drawingCanvasSize = settings.drawingCanvasSize.takeIf { it in 320..1600 } ?: 720
         )
-        return data.copy(settings = settings)
+        // Gson 反序列化旧 JSON 时不会执行 Kotlin 字段默认值；显式修复新增集合，避免旧会话空指针。
+        val conversations = data.conversations.map { conversation ->
+            conversation.copy(
+                messages = conversation.messages.map { message ->
+                    message.copy(
+                        imagePaths = message.imagePaths.orEmpty(),
+                        citations = message.citations.orEmpty(),
+                        contextRefs = message.contextRefs.orEmpty(),
+                        toolCalls = message.toolCalls.orEmpty(),
+                        toolTrace = message.toolTrace.orEmpty()
+                    )
+                },
+                lastTurnStats = conversation.lastTurnStats ?: TurnStatistics()
+            )
+        }
+        return data.copy(settings = settings, conversations = conversations)
     }
 }

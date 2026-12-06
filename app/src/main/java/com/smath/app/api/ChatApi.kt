@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.smath.app.agent.NativeToolSchema
 import com.smath.app.data.ApiErrorInfo
 import com.smath.app.data.ChatMessage
 import com.smath.app.data.Citation
@@ -28,6 +29,38 @@ data class SearchOutcome(
     val query: String,
     val citations: List<Citation>
 )
+
+/** data 层持有会话记录；这里保留 API 层契约名，避免 data → api 反向依赖。 */
+typealias NativeToolCall = com.smath.app.data.ToolCallRecord
+
+data class NativeStreamResult(
+    val finishReason: String?,
+    val toolCalls: List<NativeToolCall>
+)
+
+private class NativeToolCallAccumulator {
+    private val id = StringBuilder()
+    private val name = StringBuilder()
+    private val arguments = StringBuilder()
+
+    fun appendDelta(callId: String?, functionName: String?, functionArguments: String?) {
+        callId?.let { id.append(it) }
+        functionName?.let { name.append(it) }
+        functionArguments?.let { arguments.append(it) }
+    }
+
+    fun mergeComplete(callId: String?, functionName: String?, functionArguments: String?) {
+        callId?.let { id.clear(); id.append(it) }
+        functionName?.let { name.clear(); name.append(it) }
+        functionArguments?.let { arguments.clear(); arguments.append(it) }
+    }
+
+    fun build(): NativeToolCall = NativeToolCall(
+        id = id.toString(),
+        name = name.toString(),
+        arguments = arguments.toString()
+    )
+}
 
 class ChatApi {
     private val client = OkHttpClient.Builder()
@@ -57,8 +90,9 @@ class ChatApi {
         onContent: (String) -> Unit = {},
         onCitations: (List<Citation>) -> Unit = {},
         onUsage: (Long, Long, Long) -> Unit = { _, _, _ -> },
-        onFinish: (String?) -> Unit = {}
-    ) = withContext(Dispatchers.IO) {
+        onFinish: (String?) -> Unit = {},
+        tools: List<NativeToolSchema> = emptyList()
+    ): NativeStreamResult = withContext(Dispatchers.IO) {
         if (provider.apiKey.isBlank()) {
             throw ApiCallException(
                 ApiErrorInfo(
@@ -70,7 +104,15 @@ class ChatApi {
                 )
             )
         }
-        val body = buildRequestBody(provider, model, systemPrompt, messages, thinkingLevel, imageCompression)
+        val body = buildRequestBody(
+            provider = provider,
+            model = model,
+            systemPrompt = systemPrompt,
+            messages = messages,
+            thinkingLevel = thinkingLevel,
+            imageCompression = imageCompression,
+            tools = tools
+        )
         val request = Request.Builder()
             .url(chatEndpoint(provider.baseUrl))
             .header("Authorization", "Bearer ${provider.apiKey.trim()}")
@@ -82,8 +124,9 @@ class ChatApi {
         val call = client.newCall(request)
         val job = currentCoroutineContext().job
         val cancelHandle = job.invokeOnCompletion { call.cancel() }
+        var response: okhttp3.Response? = null
         try {
-            val response = call.execute()
+            response = call.execute()
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty()
                 throw ApiCallException(ApiErrorCatalog.fromHttp(response.code, errorBody))
@@ -95,6 +138,7 @@ class ChatApi {
             var receivedAny = false
             var finishReason: String? = null
             val citationBuffer = LinkedHashMap<String, Citation>()
+            val toolCallBuffer = mutableMapOf<Int, NativeToolCallAccumulator>()
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val line = source.readUtf8Line() ?: break
@@ -140,6 +184,9 @@ class ChatApi {
                     delta.arrayOrNull("annotations")?.let { array ->
                         collectCitations(array, citationBuffer) { onCitations(citationBuffer.values.toList()) }
                     }
+                    delta.arrayOrNull("tool_calls")?.let { array ->
+                        collectDeltaToolCalls(array, toolCallBuffer)
+                    }
                     val reasoning = delta.stringOrNull("reasoning_content")
                         ?: delta.stringOrNull("reasoning")
                     if (!reasoning.isNullOrEmpty()) {
@@ -156,6 +203,9 @@ class ChatApi {
                 if (message != null) {
                     message.arrayOrNull("annotations")?.let { array ->
                         collectCitations(array, citationBuffer) { onCitations(citationBuffer.values.toList()) }
+                    }
+                    message.arrayOrNull("tool_calls")?.let { array ->
+                        collectCompleteToolCalls(array, toolCallBuffer)
                     }
                     val content = message.contentText()
                     if (!content.isNullOrEmpty()) {
@@ -183,13 +233,56 @@ class ChatApi {
                 onContent("")
             }
             onFinish(finishReason)
+            NativeStreamResult(
+                finishReason = finishReason,
+                toolCalls = toolCallBuffer.entries
+                    .sortedBy { it.key }
+                    .map { it.value.build() }
+            )
         } catch (e: ApiCallException) {
             throw e
         } catch (t: Throwable) {
             currentCoroutineContext().ensureActive()
             throw ApiCallException(ApiErrorCatalog.fromThrowable(t))
         } finally {
+            response?.close()
             cancelHandle.dispose()
+        }
+    }
+
+    /** OpenAI 流式分片按 index 归属；id/name/arguments 都可能分多次到达。 */
+    private fun collectDeltaToolCalls(
+        array: JsonArray,
+        buffer: MutableMap<Int, NativeToolCallAccumulator>
+    ) {
+        array.forEachIndexed { position, element ->
+            if (!element.isJsonObject) return@forEachIndexed
+            val obj = element.asJsonObject
+            val index = obj.intOrNull("index") ?: position
+            val function = obj.objectOrNull("function")
+            buffer.getOrPut(index) { NativeToolCallAccumulator() }.appendDelta(
+                callId = obj.stringOrNull("id"),
+                functionName = function?.stringOrNull("name"),
+                functionArguments = function?.stringOrNull("arguments")
+            )
+        }
+    }
+
+    /** 非流式/兼容服务可能直接在 message 中给完整 tool_calls；完整字段覆盖先前分片。 */
+    private fun collectCompleteToolCalls(
+        array: JsonArray,
+        buffer: MutableMap<Int, NativeToolCallAccumulator>
+    ) {
+        array.forEachIndexed { position, element ->
+            if (!element.isJsonObject) return@forEachIndexed
+            val obj = element.asJsonObject
+            val index = obj.intOrNull("index") ?: position
+            val function = obj.objectOrNull("function")
+            buffer.getOrPut(index) { NativeToolCallAccumulator() }.mergeComplete(
+                callId = obj.stringOrNull("id"),
+                functionName = function?.stringOrNull("name"),
+                functionArguments = function?.stringOrNull("arguments")
+            )
         }
     }
 
@@ -343,13 +436,29 @@ class ChatApi {
         systemPrompt: String,
         messages: List<ChatMessage>,
         thinkingLevel: ThinkingLevel,
-        imageCompression: Boolean = true
+        imageCompression: Boolean = true,
+        tools: List<NativeToolSchema> = emptyList()
     ): String {
         val root = JsonObject()
         root.addProperty("model", model)
         root.addProperty("stream", true)
         // 让 OpenAI 兼容服务在流末尾附带 token 用量，用于本地统计。
         root.add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
+        if (tools.isNotEmpty()) {
+            root.add("tools", JsonArray().apply {
+                tools.forEach { tool ->
+                    add(JsonObject().apply {
+                        addProperty("type", "function")
+                        add("function", JsonObject().apply {
+                            addProperty("name", tool.name)
+                            addProperty("description", tool.description)
+                            add("parameters", tool.parameters)
+                        })
+                    })
+                }
+            })
+            root.addProperty("tool_choice", "auto")
+        }
         applyThinking(root, provider, model, thinkingLevel)
         // 不显式设置 max_tokens：不同 OpenAI 兼容服务商对参数名支持不一致
         // （例如部分推理模型只接受 max_completion_tokens）。长度的兜底交给
@@ -362,39 +471,64 @@ class ChatApi {
             })
         }
         messages.forEach { message ->
-            if (message.role != "user" && message.role != "assistant") return@forEach
-            if (message.role == "assistant" && message.content.isBlank() && message.error != null) return@forEach
+            if (message.role !in setOf("user", "assistant", "tool")) return@forEach
+            if (message.role == "assistant" && message.content.isBlank() &&
+                message.toolCalls.isEmpty() && message.error != null
+            ) return@forEach
             val obj = JsonObject()
             obj.addProperty("role", message.role)
-            if (message.role == "user" && message.imagePaths.isNotEmpty()) {
-                val content = JsonArray()
-                content.add(JsonObject().apply {
-                    addProperty("type", "text")
-                    addProperty(
-                        "text",
-                        textWithContext(message).ifBlank { "请分析这张图片。" }
-                    )
-                })
-                message.imagePaths.forEach { path ->
-                    // 开启图片压缩时把长边压到 1024、质量 70，可显著减少图片 token。
-                    val dataUrl = if (imageCompression) {
-                        ImageUtils.toDataUrl(path, 1024, 70)
-                    } else {
-                        ImageUtils.toDataUrl(path, 1600, 88)
+            when {
+                message.role == "tool" -> {
+                    obj.addProperty("tool_call_id", message.toolCallId.orEmpty())
+                    obj.addProperty("content", message.content)
+                }
+                message.role == "user" && message.imagePaths.isNotEmpty() -> {
+                    val content = JsonArray()
+                    content.add(JsonObject().apply {
+                        addProperty("type", "text")
+                        addProperty(
+                            "text",
+                            textWithContext(message).ifBlank { "请分析这张图片。" }
+                        )
+                    })
+                    message.imagePaths.forEach { path ->
+                        // 开启图片压缩时把长边压到 1024、质量 70，可显著减少图片 token。
+                        val dataUrl = if (imageCompression) {
+                            ImageUtils.toDataUrl(path, 1024, 70)
+                        } else {
+                            ImageUtils.toDataUrl(path, 1600, 88)
+                        }
+                        if (dataUrl != null) {
+                            content.add(JsonObject().apply {
+                                addProperty("type", "image_url")
+                                add("image_url", JsonObject().apply { addProperty("url", dataUrl) })
+                            })
+                        }
                     }
-                    if (dataUrl != null) {
-                        content.add(JsonObject().apply {
-                            addProperty("type", "image_url")
-                            add("image_url", JsonObject().apply { addProperty("url", dataUrl) })
+                    obj.add("content", content)
+                }
+                else -> {
+                    val text = if (message.role == "assistant") {
+                        message.content.ifBlank {
+                            if (message.toolCalls.isEmpty()) "（上次回答被中断）" else ""
+                        }
+                    } else textWithContext(message)
+                    obj.addProperty("content", text)
+                }
+            }
+            if (message.role == "assistant" && message.toolCalls.isNotEmpty()) {
+                obj.add("tool_calls", JsonArray().apply {
+                    message.toolCalls.forEach { call ->
+                        add(JsonObject().apply {
+                            addProperty("id", call.id)
+                            addProperty("type", "function")
+                            add("function", JsonObject().apply {
+                                addProperty("name", call.name)
+                                addProperty("arguments", call.arguments)
+                            })
                         })
                     }
-                }
-                obj.add("content", content)
-            } else {
-                val text = if (message.role == "assistant") {
-                    message.content.ifBlank { "（上次回答被中断）" }
-                } else textWithContext(message)
-                obj.addProperty("content", text)
+                })
             }
             array.add(obj)
         }
@@ -548,6 +682,12 @@ class ChatApi {
         val element = get(key) ?: return null
         if (!element.isJsonPrimitive) return null
         return runCatching { element.asLong }.getOrNull()
+    }
+
+    private fun JsonObject.intOrNull(key: String): Int? {
+        val element = get(key) ?: return null
+        if (!element.isJsonPrimitive) return null
+        return runCatching { element.asInt }.getOrNull()
     }
 
     private fun JsonObject.contentText(): String? {

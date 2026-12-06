@@ -21,8 +21,8 @@ android {
         applicationId = "com.smath.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.2.0"
+        versionCode = 22
+        versionName = "3.0.2"
     }
 
     signingConfigs {
@@ -83,4 +83,6 @@ dependencies {
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -1,22 +1,21 @@
 package com.smath.app.agent
 
+import com.smath.app.api.NativeToolCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 /**
  * 多步调用里的“工具执行器”。
  *
- * 模型在正文里写出 `[$$calc_start$$] … [$$calc_end$$]` 之类的工具块后就会结束这一轮；
- * 这里扫描出**已经闭合**的工具块、在本地真正执行一遍，再把结果整理成一条消息回灌给模型，
- * 于是下一轮请求里模型能看到“自己算出来的东西”，从而继续推理而不是猜测。
- *
- * 只执行闭合块：正在流式输出的半截块留到下一轮再说，避免把没写完的命令当成错误回灌。
+ * 3.0 主对话通过 [executeNative] 执行 OpenAI 兼容 `tool_calls`，并把结果作为 `role=tool`
+ * 消息回灌。下方 [scan] / [scanAsync] 仅保留给旧正文标记与特殊 Agent 的兼容路径；
+ * 新主对话不会再扫描正文来触发工具。
  *
  * 工具分两类：
  * - `calc` / `paint` / `linalg`：纯本地计算，[scan] 就能直接跑；
  * - `lean`：要交给电脑上的 lean_server.py，得用 suspend 的 [scanAsync] 并传入 [LeanClient.LeanConfig]。
  */
 object ToolRunner {
-
-    /** 一次对话里最多允许的工具往返次数，防止模型陷入无限调用。 */
-    const val MAX_TOOL_ROUNDS = 8
 
     const val KIND_PAINT = "paint"
     const val KIND_CALC = "calc"
@@ -42,6 +41,17 @@ object ToolRunner {
         val executions: List<Execution>,
         /** 下一次扫描的起点：已执行到的位置，防止同一个块被重复执行。 */
         val nextIndex: Int
+    )
+
+    /** 原生 function call 的一次真实执行；arguments 原样保留，供 UI 重放绘图等命令。 */
+    data class NativeExecution(
+        val callId: String,
+        val kind: String,
+        val label: String,
+        val arguments: String,
+        val result: String,
+        val ok: Boolean,
+        val elapsedMs: Long
     )
 
     private val blockRegex = Regex(
@@ -92,6 +102,105 @@ object ToolRunner {
             }
         }
         return ScanResult(executions, nextIndex)
+    }
+
+    /** 声明原生工具；空列表表示本次请求不启用工具。 */
+    fun nativeTools(
+        drawingEnabled: Boolean,
+        calculatorEnabled: Boolean,
+        linearAlgebraEnabled: Boolean,
+        leanEnabled: Boolean
+    ): List<NativeToolSchema> = buildNativeToolSchemas(
+        drawingEnabled = drawingEnabled,
+        calculatorEnabled = calculatorEnabled,
+        linearAlgebraEnabled = linearAlgebraEnabled,
+        leanEnabled = leanEnabled
+    )
+
+    /**
+     * 执行一个原生 function call。这里只消费 call.arguments，不扫描正文或 reasoning，
+     * 也不限制调用轮数；是否继续调用完全由模型的 finish_reason/tool_calls 决定。
+     */
+    suspend fun executeNative(
+        call: NativeToolCall,
+        drawingCanvasSize: Int,
+        lean: LeanClient.LeanConfig
+    ): NativeExecution = withContext(Dispatchers.IO) {
+        val startedNs = System.nanoTime()
+        val kind = when (call.name) {
+            NATIVE_CALCULATE -> KIND_CALC
+            NATIVE_DRAW -> KIND_PAINT
+            NATIVE_LINEAR_ALGEBRA -> KIND_LINALG
+            NATIVE_LEAN_CHECK -> KIND_LEAN
+            else -> "unknown"
+        }
+        val label = when (call.name) {
+            NATIVE_CALCULATE -> "数值计算"
+            NATIVE_DRAW -> "函数绘图"
+            NATIVE_LINEAR_ALGEBRA -> "线性代数"
+            NATIVE_LEAN_CHECK -> "Lean 4 检查"
+            else -> "未知工具"
+        }
+        var result: String
+        var ok = false
+        try {
+            when (call.name) {
+                NATIVE_CALCULATE -> {
+                    val args = parseNativeArguments(call.arguments)
+                    val execution = runCalculator(0, args.requireNativeString("expression"))
+                    result = execution.summary
+                    ok = execution.ok
+                }
+                NATIVE_DRAW -> {
+                    val args = parseNativeArguments(call.arguments)
+                    val execution = runPainter(
+                        order = 0,
+                        body = args.requireNativeString("commands"),
+                        drawingCanvasSize = drawingCanvasSize
+                    )
+                    // 用户希望在回答正文里直接看到图：明确告诉模型可以把这段命令再写进正文。
+                    result = execution.summary + if (execution.ok) {
+                        "\n如需让用户直接在回答里看到这张图，可把上面这段绘图命令用 " +
+                            "[${'$'}${'$'}paint_start${'$'}${'$'}] 和 [${'$'}${'$'}paint_end${'$'}${'$'}] " +
+                            "各占一行重新包起来写在回答正文中，应用会渲染成图。"
+                    } else {
+                        ""
+                    }
+                    ok = execution.ok
+                }
+                NATIVE_LINEAR_ALGEBRA -> {
+                    val args = parseNativeArguments(call.arguments)
+                    val execution = runLinearAlgebra(0, args.requireNativeString("commands"))
+                    result = execution.summary
+                    ok = execution.ok
+                }
+                NATIVE_LEAN_CHECK -> {
+                    val args = parseNativeArguments(call.arguments)
+                    val check = LeanClient.check(lean, args.requireNativeString("code"))
+                    result = check.raw.ifBlank { check.summary }
+                    ok = check.ok
+                }
+                else -> {
+                    result = "未知工具：${call.name.ifBlank { "（空工具名）" }}；" +
+                        "支持 smath_calculate、smath_draw、smath_linear_algebra、smath_lean_check"
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: NativeArgumentException) {
+            result = "工具参数错误：${e.message ?: "无法读取参数"}"
+        } catch (t: Throwable) {
+            result = "工具执行失败：${t.message ?: t.javaClass.simpleName}"
+        }
+        NativeExecution(
+            callId = call.id,
+            kind = kind,
+            label = label,
+            arguments = call.arguments,
+            result = result,
+            ok = ok,
+            elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000).coerceAtLeast(0)
+        )
     }
 
     /**

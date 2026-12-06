@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -72,6 +73,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,7 +84,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +96,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smath.app.agent.LeanClient
+import com.smath.app.api.ProviderModelsApi
 import com.smath.app.data.AgentPreset
 import com.smath.app.data.BASE_AGENT_PROMPT
 import com.smath.app.data.ListMode
@@ -126,6 +132,8 @@ fun SettingsScreen(
     var presetTransferBusy by remember { mutableStateOf(false) }
     var pendingPresetExport by remember { mutableStateOf<List<AgentPreset>>(emptyList()) }
     var showLinalgSample by remember { mutableStateOf(false) }
+    var showLeanDocuments by remember { mutableStateOf(false) }
+    var leanDocumentsForExport by remember { mutableStateOf(false) }
     var confirmingClearUsage by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -242,7 +250,7 @@ fun SettingsScreen(
             item {
                 SectionLabel("模型和 API Key")
                 Text(
-                    "预设了 DeepSeek 官方与 ChatGPT，也支持添加任意 OpenAI 兼容服务商。Key 只保存在本机。",
+                    "预置了 DeepSeek 官方；其他 OpenAI 兼容服务商可自行添加并一键获取模型列表。Key 只保存在本机。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -624,6 +632,23 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    leanDocumentsForExport = false
+                                    showLeanDocuments = true
+                                },
+                                shape = CircleShape
+                            ) { Text("查看请求文档") }
+                            OutlinedButton(
+                                onClick = {
+                                    leanDocumentsForExport = true
+                                    showLeanDocuments = true
+                                },
+                                shape = CircleShape
+                            ) { Text("输出请求文档") }
+                        }
                     }
                 }
             }
@@ -968,6 +993,13 @@ fun SettingsScreen(
         LinalgSampleDialog(dark = dark, onDismiss = { showLinalgSample = false })
     }
 
+    if (showLeanDocuments) {
+        LeanDocumentsDialog(
+            exportMode = leanDocumentsForExport,
+            onDismiss = { showLeanDocuments = false }
+        )
+    }
+
     if (editingGlobalPrompt) {
         GlobalPromptDialog(
             initial = settings.globalPrompt,
@@ -989,6 +1021,7 @@ private fun ProviderSetupDialog(
     var baseUrl by remember { mutableStateOf("") }
     var modelsText by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
+    var showModelDiscovery by remember { mutableStateOf(false) }
     val models = parseModels(modelsText)
     val urlFilled = baseUrl.isNotBlank()
     val canSubmit = urlFilled && models.isNotEmpty()
@@ -1069,6 +1102,90 @@ private fun ProviderSetupDialog(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             shape = RoundedCornerShape(13.dp)
         )
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { showModelDiscovery = true },
+            enabled = urlFilled,
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape
+        ) { Text("一键获取模型") }
+    }
+
+    if (showModelDiscovery) {
+        ModelDiscoveryDialog(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            existingModels = models,
+            onDismiss = { showModelDiscovery = false },
+            onMerge = { selected ->
+                modelsText = ProviderModelsApi.mergeModels(models, selected).joinToString("\n")
+                showModelDiscovery = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun LeanDocumentsDialog(exportMode: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val recent by LeanClient.recentDocument.collectAsStateWithLifecycle()
+    val snapshot = recent ?: LeanClient.exampleDocument()
+    val snapshotText = snapshot.asMarkdown()
+    val fullText = remember(recent) {
+        LeanClient.interfaceDocumentation() + "\n\n---\n\n" + snapshotText
+    }
+
+    SmathDialog(
+        title = if (exportMode) "输出请求文档" else "查看请求文档",
+        subtitle = "接口约定与最近一次实际 ping/check；密钥均已脱敏",
+        icon = Icons.Rounded.Science,
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(fullText))
+                    Toast.makeText(context, "请求文档已复制（密钥已脱敏）", Toast.LENGTH_SHORT).show()
+                }
+            ) { Text("复制") }
+            if (exportMode) {
+                TextButton(
+                    onClick = {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, fullText)
+                        }
+                        context.startActivity(Intent.createChooser(share, "输出 Lean 请求文档"))
+                    }
+                ) { Text("分享") }
+            }
+            Button(onClick = onDismiss, shape = CircleShape) { Text("关闭") }
+        }
+    ) {
+        Text("接口约定", style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(6.dp))
+        SelectionContainer {
+            Text(
+                LeanClient.interfaceDocumentation(),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            if (recent == null) "请求/输出示例（未执行，非真实输出）" else "最近一次真实请求/输出",
+            style = MaterialTheme.typography.titleSmall,
+            color = if (recent == null) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.height(6.dp))
+        SelectionContainer {
+            Text(
+                snapshotText,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace
+            )
+        }
     }
 }
 
@@ -1164,6 +1281,10 @@ private fun ProviderCard(
     var revealKey by remember(provider.id) { mutableStateOf(false) }
     var modelsText by remember(provider.id) {
         mutableStateOf(provider.models.joinToString("\n"))
+    }
+    var showModelDiscovery by remember(provider.id) { mutableStateOf(false) }
+    LaunchedEffect(provider.models) {
+        modelsText = provider.models.joinToString("\n")
     }
     val color = providerKindColor(provider.kind)
 
@@ -1369,6 +1490,13 @@ private fun ProviderCard(
                         shape = RoundedCornerShape(13.dp),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
                     )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showModelDiscovery = true },
+                        enabled = provider.baseUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape
+                    ) { Text("一键获取模型") }
 
                     val models = provider.models
                     if (models.isNotEmpty()) {
@@ -1471,6 +1599,30 @@ private fun ProviderCard(
                 }
             }
         }
+    }
+
+    if (showModelDiscovery) {
+        ModelDiscoveryDialog(
+            baseUrl = provider.baseUrl,
+            apiKey = provider.apiKey,
+            existingModels = provider.models,
+            onDismiss = { showModelDiscovery = false },
+            onMerge = { selected ->
+                val merged = ProviderModelsApi.mergeModels(provider.models, selected)
+                modelsText = merged.joinToString("\n")
+                onUpdate(
+                    provider.copy(
+                        models = merged,
+                        defaultModel = when {
+                            merged.isEmpty() -> ""
+                            provider.defaultModel in merged -> provider.defaultModel
+                            else -> merged.first()
+                        }
+                    )
+                )
+                showModelDiscovery = false
+            }
+        )
     }
 }
 

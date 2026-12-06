@@ -2,7 +2,11 @@ package com.smath.app.agent
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,8 +21,8 @@ import java.util.concurrent.TimeUnit
 /**
  * 本地 lean 编译器服务的客户端。
  *
- * 用户在设置里填「服务地址 + API Key」后，App 把 `[$$lean_start$$] … [$$lean_end$$]`
- * 里的代码 POST 到电脑上跑的 `tools/lean_server.py`，由电脑上真正的 lean 编译一遍，
+ * 用户在设置里填「服务地址 + API Key」后，App 把原生 `smath_lean_check`
+ * 工具调用里的代码 POST 到电脑上跑的 `tools/lean_server.py`，由电脑上真正的 lean 编译一遍，
  * 再把 stdout / stderr 整理成一句中文结论交回给模型。
  *
  * 设计原则：
@@ -62,7 +66,87 @@ object LeanClient {
         val summary: String,
         /** 原始输出，便于用户展开查看（已截断）。 */
         val raw: String,
-        val elapsedMs: Long
+        val elapsedMs: Long,
+        /** 最近请求的脱敏文档；配置尚未可用时不产生文档。 */
+        val document: LeanDocument? = null
+    )
+
+    data class LeanDocument(
+        val operation: String,
+        val method: String,
+        val url: String,
+        val headers: Map<String, String>,
+        val requestBody: String,
+        val httpStatus: Int?,
+        val responseBody: String,
+        val error: String?,
+        val elapsedMs: Long,
+        val truncated: Boolean,
+        val capturedAt: Long,
+        val example: Boolean = false
+    ) {
+        fun asMarkdown(): String = buildString {
+            append("# Lean ").append(if (operation == "check") "编译检查" else "健康检查")
+                .append("请求文档（").append(if (example) "示例，未执行" else "真实执行").append("）\n\n")
+            append("- 时间：").append(capturedAt).append(" (epoch ms)\n")
+            append("- 请求：`").append(method).append(' ').append(url).append("`\n")
+            append("- 耗时：").append(elapsedMs).append(" ms\n")
+            append("- 结果：").append(
+                when {
+                    error != null -> "网络/客户端错误：$error"
+                    httpStatus != null -> "HTTP $httpStatus"
+                    else -> "未执行"
+                }
+            ).append("\n")
+            if (truncated) append("- 注意：响应文档已截断到 $RAW_LIMIT 字符\n")
+            append("\n## 请求头\n\n````text\n")
+            headers.entries.sortedBy { it.key.lowercase() }.forEach { (name, value) ->
+                append(name).append(": ").append(value).append('\n')
+            }
+            append("````\n\n## 请求体\n\n````json\n")
+            append(requestBody.ifBlank { "(empty)" }).append("\n````\n\n## 输出\n\n````text\n")
+            append(
+                when {
+                    error != null -> error
+                    responseBody.isNotBlank() -> responseBody
+                    else -> "(empty)"
+                }
+            ).append("\n````\n")
+        }
+    }
+
+    private val _recentDocument = MutableStateFlow<LeanDocument?>(null)
+    val recentDocument: StateFlow<LeanDocument?> = _recentDocument.asStateFlow()
+
+    /** 稳定的服务接口说明，不依赖真实网络或密钥。 */
+    fun interfaceDocumentation(): String = """
+        # Lean 服务接口约定
+        GET {baseUrl}/health
+        健康检查；服务端不要求鉴权（客户端可能附带脱敏后的 X-API-Key）。
+        POST {baseUrl}/v1/check
+        请求头：X-API-Key: <redacted>，Content-Type: application/json
+        请求体：{"code":"<Lean 源码>","filename":"Main.lean"}
+        输出字段：ok、lean_available、lean_version、exit_code、timed_out、stdout、stderr、elapsed_ms。
+        文档只保留最近一次 ping/check；URL 的 userinfo/query 会移除，密钥会替换为 <redacted>。
+    """.trimIndent()
+
+    /** 无真实请求时提供明确标记的示例，绝不伪装成服务输出。 */
+    fun exampleDocument(): LeanDocument = LeanDocument(
+        operation = "check",
+        method = "POST",
+        url = "http://192.168.1.10:8788/v1/check",
+        headers = mapOf(
+            "Content-Type" to "application/json",
+            "X-API-Key" to "<redacted>"
+        ),
+        requestBody = """{"code":"example : 1 + 1 = 2 := by rfl","filename":"Main.lean"}""",
+        httpStatus = 200,
+        responseBody = """{"ok":true,"lean_available":true,"exit_code":0,"stdout":"","stderr":"","elapsed_ms":120}""",
+        error = null,
+        elapsedMs = 120,
+        truncated = false,
+        capturedAt = 0L,
+        example = true
     )
 
     /** 一次编译检查。 */
@@ -94,11 +178,14 @@ object LeanClient {
             client.newCall(request).execute().use { res ->
                 HttpPayload(res.code, res.body?.string().orEmpty())
             }
+        }.onFailure { t ->
+            if (t is CancellationException) throw t
         }
-        response.fold(
+        val result = response.fold(
             onSuccess = { http -> handleCheckResponse(http, startedAt) },
             onFailure = { t -> connectFailure(t, startedAt) }
         )
+        recordDocument(result, request, payload.toString(), config.apiKey, response.getOrNull())
     }
 
     /** 设置页「测试连接」：打 /health，确认地址通不通、电脑上有没有 lean。 */
@@ -126,8 +213,10 @@ object LeanClient {
             healthClient.newCall(request).execute().use { res ->
                 HttpPayload(res.code, res.body?.string().orEmpty())
             }
+        }.onFailure { t ->
+            if (t is CancellationException) throw t
         }
-        response.fold(
+        val result = response.fold(
             onSuccess = { http ->
                 val measured = elapsedMsSince(startedAt)
                 val body = http.body.take(RAW_LIMIT)
@@ -159,6 +248,7 @@ object LeanClient {
             },
             onFailure = { t -> connectFailure(t, startedAt) }
         )
+        recordDocument(result, request, "", config.apiKey, response.getOrNull())
     }
 
     /**
@@ -188,6 +278,53 @@ object LeanClient {
     private const val STDOUT_TAIL = 2000
 
     private data class HttpPayload(val code: Int, val body: String)
+
+    private fun recordDocument(
+        result: LeanResult,
+        request: Request,
+        requestBody: String,
+        apiKey: String,
+        http: HttpPayload?
+    ): LeanResult {
+        val secret = apiKey.trim()
+        val safeUrl = request.url.newBuilder()
+            .username("")
+            .password("")
+            .query(null)
+            .fragment(null)
+            .build()
+            .toString()
+        val headers = request.headers.map { (name, value) ->
+            name to if (
+                name.equals("Authorization", ignoreCase = true) ||
+                name.equals("Proxy-Authorization", ignoreCase = true) ||
+                name.equals("X-API-Key", ignoreCase = true) ||
+                name.equals("Cookie", ignoreCase = true)
+            ) "<redacted>" else redact(value, secret)
+        }.toMap()
+        val document = LeanDocument(
+            operation = if (request.method == "POST") "check" else "health",
+            method = request.method,
+            url = safeUrl,
+            headers = headers,
+            requestBody = redact(requestBody, secret),
+            httpStatus = http?.code,
+            responseBody = redact(http?.body?.take(RAW_LIMIT).orEmpty(), secret),
+            error = if (http == null) redact(result.raw, secret) else null,
+            elapsedMs = result.elapsedMs,
+            truncated = (http?.body?.length ?: 0) > RAW_LIMIT,
+            capturedAt = System.currentTimeMillis()
+        )
+        _recentDocument.value = document
+        return result.copy(document = document)
+    }
+
+    private fun redact(text: String, secret: String): String {
+        var safe = if (secret.isEmpty()) text else text.replace(secret, "<redacted>")
+        safe = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+")
+            .replace(safe, "Bearer <redacted>")
+        return safe
+    }
 
     private fun handleCheckResponse(http: HttpPayload, startedAt: Long): LeanResult {
         val measured = elapsedMsSince(startedAt)

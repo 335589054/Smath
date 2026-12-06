@@ -10,10 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,11 +38,12 @@ fun SmathLogo(modifier: Modifier = Modifier, size: Int = 36) {
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size((size * 0.54f).dp)
+        Text(
+            text = "√S",
+            color = Color.White,
+            fontSize = (size * 0.4f).sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.5).sp
         )
     }
 }

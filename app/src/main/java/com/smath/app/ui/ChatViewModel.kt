@@ -9,7 +9,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.smath.app.SmathAppContext
 import com.smath.app.agent.LeanClient
-import com.smath.app.agent.ToolRunner
 import com.smath.app.api.ApiCallException
 import com.smath.app.api.ApiErrorCatalog
 import com.smath.app.api.ChatApi
@@ -29,8 +28,10 @@ import com.smath.app.data.ProviderConfig
 import com.smath.app.data.Stage
 import com.smath.app.data.ThinkingLevel
 import com.smath.app.data.TokenUsage
+import com.smath.app.data.TurnStatistics
 import com.smath.app.data.buildSystemPrompt
 import com.smath.app.data.defaultSettings
+import com.smath.app.data.migrateSystemPromptToNative
 import com.smath.app.service.GenerationService
 import com.smath.app.util.TimeUtils
 import kotlinx.coroutines.CancellationException
@@ -56,7 +57,12 @@ data class ToolEvent(
     val kind: String,
     val label: String,
     val detail: String,
-    val ok: Boolean
+    val ok: Boolean,
+    val callId: String = "",
+    val arguments: String = "",
+    val result: String = "",
+    val elapsedMs: Long = 0,
+    val running: Boolean = false
 )
 
 data class StreamingMessage(
@@ -68,7 +74,8 @@ data class StreamingMessage(
     val startedAt: Long = SystemClock.elapsedRealtime(),
     val searchNotice: String? = null,
     /** 本轮已经真实执行过的工具调用，按执行顺序排列。 */
-    val toolEvents: List<ToolEvent> = emptyList()
+    val toolEvents: List<ToolEvent> = emptyList(),
+    val stats: TurnStatistics = TurnStatistics()
 )
 
 data class OrganizeUiState(
@@ -418,14 +425,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         generationJob = viewModelScope.launch {
             SmathAppContext.get()?.let { GenerationService.start(it, conversation.title) }
-            val content = StringBuilder()
-            val reasoning = StringBuilder()
-            var lastPublish = 0L
-            var firstContentAt = 0L
-            var citations = emptyList<com.smath.app.data.Citation>()
+            var latest = NativeEngineState()
             var searchNotice: String? = null
-            var phase = "正在思考"
-            var toolEvents = emptyList<ToolEvent>()
+            var lastPublish = 0L
 
             fun publish(force: Boolean = false) {
                 val now = SystemClock.elapsedRealtime()
@@ -435,24 +437,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _streaming.value = StreamingMessage(
                     conversationId = conversationId,
                     messageId = messageId,
-                    content = content.toString(),
-                    reasoning = reasoning.toString(),
-                    phase = phase,
+                    content = latest.content,
+                    reasoning = latest.reasoning,
+                    phase = latest.phase,
                     startedAt = startedAt,
                     searchNotice = searchNotice,
-                    toolEvents = toolEvents
+                    toolEvents = latest.toolEvents,
+                    stats = latest.stats.copy(elapsedMs = now - startedAt)
                 )
             }
 
             publish(true)
-            // 复杂分支对话：只把当前节点路径（或多父节点的全部上游）作为上下文。
-            // 声明在 try 外，取消/异常分支也要用它挂节点。
-            val roundUser = conversation.messages.lastOrNull { it.role == "user" }
+            val roundUser = conversation.messages.lastOrNull { it.role == "user" && !it.internal }
             val branchParents = if (conversation.complexBranching) {
                 conversation.pendingParentIds.ifEmpty { listOfNotNull(conversation.currentNodeId) }
-            } else {
-                emptyList()
-            }
+            } else emptyList()
+
             try {
                 if (provider == null) {
                     throw ApiCallException(
@@ -466,260 +466,141 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (settings.webSearchByDefault) {
-                    phase = "正在联网搜索"
+                    latest = latest.copy(phase = "正在联网搜索")
                     publish(true)
-                    val query = conversation.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
-                        .ifBlank { "图片内容" }
+                    val query = roundUser?.content.orEmpty().ifBlank { "图片内容" }
                     val searchKey = settings.searchApiKey.ifBlank {
                         settings.providers.firstOrNull { it.id == "deepseek" }?.apiKey.orEmpty()
                     }
                     try {
                         val outcome = api.search(query, searchKey, settings.searchCount)
-                        citations = outcome.citations
+                        latest = latest.copy(citations = outcome.citations)
                         searchNotice = "已联网搜索 · ${outcome.citations.size} 个来源"
                     } catch (e: ApiCallException) {
                         searchNotice = "联网搜索未完成：${e.info.label}。已改为直接回答。"
                     }
-                    phase = "正在思考"
+                    latest = latest.copy(phase = "正在思考")
                     publish(true)
                 }
-                // 复杂分支对话：只把当前节点路径（或多父节点的全部上游）作为上下文。
-                val history = if (conversation.complexBranching) {
+
+                // 已完成回合只发送用户问题与最终回答；当前回合内部使用完整原生工具消息链。
+                val sourceMessages = if (conversation.complexBranching) {
                     branchHistory(conversation, branchParents)
-                        .filter {
-                            it.role == "user" ||
-                                (it.role == "assistant" && it.error == null && it.content.isNotBlank())
-                        }
-                } else {
-                    conversation.messages.filter {
-                        it.role == "user" || (it.role == "assistant" && it.error == null && it.content.isNotBlank())
-                    }
+                } else conversation.messages
+                val history = sourceMessages.filter {
+                    !it.internal && (it.role == "user" ||
+                        (it.role == "assistant" && it.error == null && it.content.isNotBlank()))
                 }
-                val searchContext = if (citations.isNotEmpty()) {
-                    val outcome = com.smath.app.api.SearchOutcome(
-                        conversation.messages.lastOrNull { it.role == "user" }?.content.orEmpty(),
-                        citations
+                val searchContext = if (latest.citations.isNotEmpty()) {
+                    buildSearchContext(
+                        com.smath.app.api.SearchOutcome(roundUser?.content.orEmpty(), latest.citations)
                     )
-                    buildSearchContext(outcome)
                 } else ""
                 val topology = if (conversation.complexBranching && branchParents.size >= 2) {
                     branchTopologyText(conversation, branchParents)
-                } else {
-                    ""
-                }
-                val system = listOf(conversation.systemPrompt, topology, searchContext)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n\n")
-                val isFirstExchange = conversation.messages.count { it.role == "user" } == 1
+                } else ""
+                val nativeSystemPrompt = migrateSystemPromptToNative(
+                    systemPrompt = conversation.systemPrompt,
+                    drawingEnabled = settings.drawingAgentEnabled,
+                    calculatorEnabled = settings.calculatorAgentEnabled,
+                    linearAlgebraEnabled = settings.linearAlgebraAgentEnabled,
+                    leanEnabled = settings.leanAgentEnabled
+                )
+                val system = listOf(nativeSystemPrompt, topology, searchContext)
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+                val isFirstExchange = conversation.messages.count { it.role == "user" && !it.internal } == 1
 
-                var finishReason: String? = null
-                var continuation = 0
-                // 多步调用：工具往返用的额外消息（上一轮的部分回答 + 工具执行结果）。
-                val toolHistory = mutableListOf<ChatMessage>()
-                var toolRounds = 0
-                var toolCalls = 0
-                // 正文与思考各自记录扫描游标：模型可以在任何一处调用工具。
-                var contentScannedUpTo = 0
-                var reasoningScannedUpTo = 0
-                var lastPromptTokens = 0L
-                var lastCompletionTokens = 0L
-                var lastCachedTokens = 0L
-                while (true) {
-                    continuation = 0
-                    // 内层循环处理“输出被长度上限截断后自动续写”。
-                    while (true) {
-                        val requestHistory = if (continuation == 0) {
-                            history + toolHistory
-                        } else {
-                            history + toolHistory + listOf(
-                                ChatMessage(
-                                    id = "$messageId-continued-$continuation",
-                                    role = "assistant",
-                                    content = content.toString()
-                                ),
-                                ChatMessage(
-                                    id = "$messageId-continue-request-$continuation",
-                                    role = "user",
-                                    content = "你上一条回答在句子中间被输出长度上限截断了。请紧接截断处继续写，不要重复已经输出的内容，也不要重新开头或总结。"
-                                )
+                val result = NativeChatEngine(api).run(
+                    provider = provider,
+                    model = model,
+                    systemPrompt = system,
+                    history = history,
+                    settings = settings,
+                    initialCitations = latest.citations,
+                    onUsage = { prompt, completion, cached ->
+                        if (token == generationToken) recordTokenUsage(provider, model, prompt, completion, cached)
+                    },
+                    onState = { state ->
+                        if (token == generationToken) {
+                            latest = state
+                            _liveUsage.value = longArrayOf(
+                                state.lastPromptTokens,
+                                state.lastCompletionTokens,
+                                state.lastCachedTokens
                             )
+                            publish()
                         }
-                        finishReason = null
-                        api.streamChat(
-                            provider = provider,
-                            model = model,
-                            systemPrompt = system,
-                            messages = requestHistory,
-                            thinkingLevel = settings.thinking,
-                            imageCompression = settings.imageCompressionEnabled,
-                            onReasoning = { chunk ->
-                                if (token == generationToken) {
-                                    reasoning.append(chunk)
-                                    publish()
-                                }
-                            },
-                            onContent = { chunk ->
-                                if (token == generationToken) {
-                                    if (firstContentAt == 0L) firstContentAt = SystemClock.elapsedRealtime()
-                                    phase = "正在回答"
-                                    content.append(chunk)
-                                    publish()
-                                }
-                            },
-                            onCitations = { list ->
-                                if (token == generationToken) {
-                                    citations = (citations + list).distinctBy { it.url }
-                                    publish(true)
-                                }
-                            },
-                            onUsage = { prompt, completion, cached ->
-                                if (token == generationToken) {
-                                    lastPromptTokens = prompt
-                                    lastCompletionTokens = completion
-                                    lastCachedTokens = cached
-                                    _liveUsage.value = longArrayOf(prompt, completion, cached)
-                                    recordTokenUsage(provider, model, prompt, completion, cached)
-                                }
-                            },
-                            onFinish = { reason -> finishReason = reason }
-                        )
-                        if (finishReason != "length" || content.isBlank() || continuation >= 2) break
-                        continuation += 1
-                        if (!content.endsWith("\n")) content.append("\n")
-                        phase = "正在继续回答"
-                        publish(true)
                     }
-
-                    // 模型可能在本轮里调用了工具（正文、思考里都算）：本地执行后把结果回灌，再请求下一轮。
-                    val leanConfig = LeanClient.LeanConfig(
-                        baseUrl = settings.leanServerUrl,
-                        apiKey = settings.leanApiKey
-                    )
-                    val contentScan = ToolRunner.scanAsync(
-                        content = content.toString(),
-                        fromIndex = contentScannedUpTo,
-                        drawingCanvasSize = settings.drawingCanvasSize,
-                        lean = leanConfig
-                    )
-                    contentScannedUpTo = contentScan.nextIndex
-                    val reasoningScan = ToolRunner.scanAsync(
-                        content = reasoning.toString(),
-                        fromIndex = reasoningScannedUpTo,
-                        drawingCanvasSize = settings.drawingCanvasSize,
-                        lean = leanConfig
-                    )
-                    reasoningScannedUpTo = reasoningScan.nextIndex
-                    val executions = contentScan.executions + reasoningScan.executions
-                    if (executions.isEmpty() || toolRounds >= ToolRunner.MAX_TOOL_ROUNDS) break
-                    toolRounds += 1
-                    toolCalls += executions.size
-                    toolEvents = toolEvents + executions.map { exec ->
-                        ToolEvent(
-                            kind = exec.kind,
-                            label = when (exec.kind) {
-                                ToolRunner.KIND_CALC -> "计算器"
-                                ToolRunner.KIND_PAINT -> "绘图"
-                                ToolRunner.KIND_LINALG -> "线性代数"
-                                else -> "Lean 编译"
-                            },
-                            detail = exec.source.lineSequence()
-                                .firstOrNull { it.isNotBlank() }
-                                ?.trim()
-                                ?.take(80)
-                                .orEmpty(),
-                            ok = exec.ok
-                        )
-                    }
-                    phase = if (toolRounds == 1) "正在执行工具" else "正在执行工具（第 $toolRounds 次）"
-                    publish(true)
-                    if (!content.endsWith("\n")) content.append("\n")
-                    val partial = content.toString().ifBlank { "（本轮在思考里调用了工具，还没有写正文）" }
-                    toolHistory += ChatMessage(
-                        id = "$messageId-tool-call-$toolRounds",
-                        role = "assistant",
-                        content = partial
-                    )
-                    toolHistory += ChatMessage(
-                        id = "$messageId-tool-result-$toolRounds",
-                        role = "user",
-                        content = ToolRunner.resultMessage(executions)
-                    )
-                    phase = "正在继续回答"
-                    publish(true)
-                }
-                val finalContent = content.toString()
-                val finalReasoning = reasoning.toString()
-                // 时间统计口径：整个输出过程（含思考、工具执行、续写）的总耗时。
-                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                )
+                latest = NativeEngineState(
+                    content = result.content,
+                    reasoning = result.reasoning,
+                    toolEvents = result.toolEvents,
+                    citations = result.citations,
+                    stats = result.stats,
+                    lastPromptTokens = result.lastPromptTokens,
+                    lastCachedTokens = result.lastCachedTokens,
+                    lastCompletionTokens = result.lastCompletionTokens
+                )
                 val notice = buildList {
                     searchNotice?.let(::add)
-                    if (toolCalls > 0) add("已调用工具 $toolCalls 次 · $toolRounds 轮")
-                    if (finishReason == "length") {
-                        add(if (continuation > 0) "已自动续写 $continuation 次，输出仍达到长度上限" else "输出达到长度上限，内容可能不完整")
+                    if (result.toolEvents.isNotEmpty()) {
+                        add("已调用工具 ${result.toolEvents.size} 次 · ${result.stats.requests} 次模型请求")
+                    }
+                    if (result.finishReason == "length") {
+                        add(if (result.continuations > 0) "已自动续写 ${result.continuations} 次，输出仍达到长度上限" else "输出达到长度上限，内容可能不完整")
                     }
                 }.joinToString(" · ").ifBlank { null }
-                appendAssistant(
-                    conversationId = conversationId,
-                    ChatMessage(
-                        id = messageId,
-                        role = "assistant",
-                        content = finalContent.ifBlank { "（模型没有返回内容，请重试。）" },
-                        reasoning = finalReasoning,
-                        thinkingMs = elapsedMs,
-                        citations = citations,
-                        notice = notice
-                    )
+                val assistant = ChatMessage(
+                    id = messageId,
+                    role = "assistant",
+                    content = result.content.ifBlank { "（模型没有返回内容，请重试。）" },
+                    reasoning = result.reasoning,
+                    thinkingMs = result.stats.elapsedMs,
+                    citations = result.citations,
+                    notice = notice,
+                    toolTrace = result.toolEvents.map { it.toRecord() }
                 )
-                if (conversation.complexBranching && token == generationToken) {
-                    attachBranchNode(
-                        conversationId = conversationId,
-                        userMessage = roundUser,
-                        assistantMessageId = messageId,
-                        answer = finalContent,
-                        parents = branchParents
+                updateConversation(conversationId) {
+                    it.copy(
+                        messages = it.messages + result.protocolMessages + assistant,
+                        lastPromptTokens = result.lastPromptTokens,
+                        lastCachedTokens = result.lastCachedTokens,
+                        lastCompletionTokens = result.lastCompletionTokens,
+                        lastTurnStats = result.stats
                     )
                 }
-                if (isFirstExchange && finalContent.isNotBlank() && token == generationToken) {
+                if (conversation.complexBranching && token == generationToken) {
+                    attachBranchNode(conversationId, roundUser, messageId, result.content, branchParents)
+                }
+                if (isFirstExchange && result.content.isNotBlank() && token == generationToken) {
                     generateConversationTitle(
                         conversationId = conversationId,
                         provider = provider,
                         model = model,
-                        userText = conversation.messages.lastOrNull { it.role == "user" }?.content.orEmpty(),
-                        assistantText = finalContent
+                        userText = roundUser?.content.orEmpty(),
+                        assistantText = result.content
                     )
-                }
-                if (token == generationToken && lastPromptTokens > 0) {
-                    updateConversation(conversationId) {
-                        it.copy(
-                            lastPromptTokens = lastPromptTokens,
-                            lastCachedTokens = lastCachedTokens,
-                            lastCompletionTokens = lastCompletionTokens
-                        )
-                    }
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     if (token == generationToken) {
-                        val finalContent = content.toString()
+                        val finalContent = latest.content
                         appendAssistant(
-                            conversationId = conversationId,
+                            conversationId,
                             ChatMessage(
                                 id = messageId,
                                 role = "assistant",
                                 content = finalContent.ifBlank { "（已停止生成）" },
-                                reasoning = reasoning.toString(),
-                                citations = citations,
-                                notice = if (finalContent.isNotBlank()) "已停止生成" else null
+                                reasoning = latest.reasoning,
+                                citations = latest.citations,
+                                notice = if (finalContent.isNotBlank()) "已停止生成" else null,
+                                toolTrace = latest.toolEvents.map { it.toRecord() }
                             )
                         )
+                        updateConversation(conversationId) { it.copy(lastTurnStats = latest.stats) }
                         if (conversation.complexBranching) {
-                            attachBranchNode(
-                                conversationId = conversationId,
-                                userMessage = roundUser,
-                                assistantMessageId = messageId,
-                                answer = finalContent,
-                                parents = branchParents
-                            )
+                            attachBranchNode(conversationId, roundUser, messageId, finalContent, branchParents)
                         }
                     }
                 }
@@ -727,30 +608,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: ApiCallException) {
                 if (token == generationToken) {
                     appendAssistant(
-                        conversationId = conversationId,
+                        conversationId,
                         ChatMessage(
                             id = messageId,
                             role = "assistant",
-                            content = content.toString(),
-                            reasoning = reasoning.toString(),
-                            citations = citations,
+                            content = latest.content,
+                            reasoning = latest.reasoning,
+                            citations = latest.citations,
                             error = e.info,
-                            notice = searchNotice
+                            notice = searchNotice,
+                            toolTrace = latest.toolEvents.map { it.toRecord() }
                         )
                     )
                 }
             } catch (t: Throwable) {
                 if (token == generationToken) {
                     appendAssistant(
-                        conversationId = conversationId,
+                        conversationId,
                         ChatMessage(
                             id = messageId,
                             role = "assistant",
-                            content = content.toString(),
-                            reasoning = reasoning.toString(),
-                            citations = citations,
+                            content = latest.content,
+                            reasoning = latest.reasoning,
+                            citations = latest.citations,
                             error = ApiErrorCatalog.fromThrowable(t),
-                            notice = searchNotice
+                            notice = searchNotice,
+                            toolTrace = latest.toolEvents.map { it.toRecord() }
                         )
                     )
                 }
@@ -815,9 +698,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _events.tryEmit("正在回答中，请稍候或先停止生成")
             return
         }
-        val lastAssistant = conv.messages.indexOfLast { it.isAssistant }
-        val kept = if (lastAssistant >= 0) conv.messages.take(lastAssistant) else conv.messages
-        if (kept.none { it.role == "user" }) return
+        val lastUser = conv.messages.indexOfLast { it.role == "user" && !it.internal }
+        if (lastUser < 0) return
+        // 连同该问题的原生工具消息、自动续写与旧回答一起移除，避免重试积累内部协议消息。
+        val kept = conv.messages.take(lastUser + 1)
         updateConversation(conv.id) {
             it.copy(messages = kept, updatedAt = System.currentTimeMillis())
         }
@@ -1262,7 +1146,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** 界面上真正要渲染的消息：复杂分支会话只显示当前节点所在路径。 */
     fun visibleMessages(conversation: Conversation?): List<ChatMessage> {
         if (conversation == null) return emptyList()
-        if (!conversation.complexBranching || conversation.nodes.isEmpty()) return conversation.messages
+        if (!conversation.complexBranching || conversation.nodes.isEmpty()) {
+            return conversation.messages.filter {
+                !it.internal && (it.role == "user" || it.role == "assistant")
+            }
+        }
         val allowed = ancestors(conversation.nodes, listOfNotNull(conversation.currentNodeId))
             .flatMap { node ->
                 listOfNotNull(
@@ -1274,8 +1162,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         // 还没挂到任何节点上的最后一条提问（正在等回答）也要显示；
         // 已经挂了节点的提问属于别的分支，不能漏进当前视图。
         val attachedUserIds = conversation.nodes.map { it.userMessageId }.toHashSet()
-        val pendingUser = conversation.messages.lastOrNull { it.role == "user" && it.id !in attachedUserIds }
-        return conversation.messages.filter { it.id in allowed || (pendingUser != null && it.id == pendingUser.id) }
+        val pendingUser = conversation.messages.lastOrNull {
+            it.role == "user" && !it.internal && it.id !in attachedUserIds
+        }
+        return conversation.messages.filter {
+            !it.internal && (it.role == "user" || it.role == "assistant") &&
+                (it.id in allowed || (pendingUser != null && it.id == pendingUser.id))
+        }
     }
 
     /** 从给定根节点沿 parentIds 向上回溯，返回全部祖先（含根），按时间升序。 */
@@ -1302,8 +1195,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             .toHashSet()
-        val lastUser = conversation.messages.lastOrNull { it.role == "user" }
-        return conversation.messages.filter { it.id in ids || (lastUser != null && it.id == lastUser.id) }
+        val lastUser = conversation.messages.lastOrNull { it.role == "user" && !it.internal }
+        return conversation.messages.filter {
+            !it.internal && (it.id in ids || (lastUser != null && it.id == lastUser.id))
+        }
     }
 
     /** 合并分支时把拓扑关系也写进上下文，模型才知道这些内容分别来自哪条线。 */

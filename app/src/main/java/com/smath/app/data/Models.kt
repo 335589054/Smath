@@ -196,6 +196,32 @@ data class ContextReference(
         get() = content.replace(Regex("\\s+"), " ").trim()
 }
 
+/** OpenAI 兼容 function calling 的一次调用。参数保留原始 JSON，便于重放与排错。 */
+data class ToolCallRecord(
+    val id: String = "",
+    val name: String = "",
+    val arguments: String = "",
+    /** 以下字段只用于界面轨迹；API 请求只序列化 id/name/arguments。 */
+    val label: String = "",
+    val kind: String = "",
+    val result: String = "",
+    val ok: Boolean = true,
+    val elapsedMs: Long = 0
+)
+
+/** 一轮用户提问的完整统计，包含所有模型往返与工具执行。 */
+data class TurnStatistics(
+    val requests: Int = 0,
+    val steps: Int = 0,
+    val promptTokens: Long = 0,
+    val completionTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val elapsedMs: Long = 0
+) {
+    val totalTokens: Long get() = promptTokens + completionTokens
+    val cacheRate: Float get() = if (promptTokens <= 0) 0f else cachedTokens.toFloat() / promptTokens
+}
+
 data class ChatMessage(
     val id: String,
     val role: String,
@@ -208,6 +234,13 @@ data class ChatMessage(
     val notice: String? = null,
     /** 用户在本轮通过 @ 手动引用的历史消息或会话。旧数据没有这个字段。 */
     val contextRefs: List<ContextReference>? = emptyList(),
+    /** assistant 的原生工具调用；tool 消息用 toolCallId 对应调用。旧数据自动使用默认值。 */
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+    val toolCallId: String? = null,
+    /** 最终回答携带的可展示轨迹；不参与后续 API 的 tool_calls 序列化。 */
+    val toolTrace: List<ToolCallRecord> = emptyList(),
+    /** 自动续写等协议消息只参与 API 上下文，不作为用户消息展示。 */
+    val internal: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val isUser: Boolean get() = role == "user"
@@ -261,7 +294,8 @@ data class Conversation(
     /** 最近一次请求的用量，用于在输入框下方显示上下文占用与缓存命中率。 */
     val lastPromptTokens: Long = 0,
     val lastCachedTokens: Long = 0,
-    val lastCompletionTokens: Long = 0
+    val lastCompletionTokens: Long = 0,
+    val lastTurnStats: TurnStatistics = TurnStatistics()
 )
 
 /** 按「服务商 + 模型」累计的 token 用量。 */
@@ -363,23 +397,102 @@ fun buildSystemPrompt(
         parts += style.prompt
     }
     if (preset.customInstruction.isNotBlank()) parts += preset.customInstruction.trim()
-    if (anyTool) parts += MULTI_STEP_TOOL_PROTOCOL
-    if (drawingEnabled) parts += drawingAgentPrompt()
-    if (calculatorEnabled) parts += CALCULATOR_AGENT_PROMPT
-    if (linearAlgebraEnabled) parts += LINEAR_ALGEBRA_AGENT_PROMPT
-    if (leanEnabled) parts += LEAN_AGENT_PROMPT
+    if (anyTool) {
+        parts += nativeToolInstructions(
+            drawingEnabled = drawingEnabled,
+            calculatorEnabled = calculatorEnabled,
+            linearAlgebraEnabled = linearAlgebraEnabled,
+            leanEnabled = leanEnabled
+        )
+    }
     parts += "回答时请使用 Markdown 排版；数学公式使用 LaTeX，行内公式用 \$...\$，独立公式用 \$\$...\$\$；代码、表格和列表保持结构清晰。"
     return parts.joinToString("\n\n")
 }
 
+private fun nativeToolInstructions(
+    drawingEnabled: Boolean,
+    calculatorEnabled: Boolean,
+    linearAlgebraEnabled: Boolean,
+    leanEnabled: Boolean
+): String {
+    val enabled = buildList {
+        if (calculatorEnabled) add("smath_calculate（精确数值/复数计算）")
+        if (drawingEnabled) add("smath_draw（函数、参数方程与几何绘图；成功后可把命令用 paint 标记写进正文直接展示图）")
+        if (linearAlgebraEnabled) add("smath_linear_algebra（矩阵与精确符号运算）")
+        if (leanEnabled) add("smath_lean_check（真正编译 Lean 4 代码）")
+    }
+    return NATIVE_TOOL_PROTOCOL + "\n\n本轮可用工具：\n" +
+        enabled.joinToString("\n") { "- $it" } +
+        "\n各工具的参数、命令语法和限制以 function schema 为准。"
+}
+
 /**
- * 多步工具调用协议：模型写完工具块后必须主动结束本轮，
- * 由应用执行工具、把结果作为下一条消息回灌，再发起下一轮请求。
+ * 旧会话的 systemPrompt 在创建时已经展开并固化。3.0 续聊前剥离 2.x 文本协议，
+ * 再按当前工具开关补入原生协议；用户自定义提示、阶段和回答风格原样保留。
  */
+fun migrateSystemPromptToNative(
+    systemPrompt: String,
+    drawingEnabled: Boolean,
+    calculatorEnabled: Boolean,
+    linearAlgebraEnabled: Boolean,
+    leanEnabled: Boolean
+): String {
+    var migrated = systemPrompt
+    listOf(
+        MULTI_STEP_TOOL_PROTOCOL,
+        drawingAgentPrompt(),
+        CALCULATOR_AGENT_PROMPT,
+        LINEAR_ALGEBRA_AGENT_PROMPT,
+        LEAN_AGENT_PROMPT,
+        LEGACY_NATIVE_TOOL_PROTOCOL,
+        NATIVE_TOOL_PROTOCOL
+    ).forEach { legacy -> migrated = migrated.replace(legacy, "") }
+    // 旧版原生协议后面还跟着“本轮可用工具”清单，整段一起换掉，避免规则重复或互相冲突。
+    migrated = migrated.replace(NATIVE_TOOL_LIST_REGEX, "")
+    migrated = migrated.replace(Regex("\n{3,}"), "\n\n").trim()
+    val anyTool = drawingEnabled || calculatorEnabled || linearAlgebraEnabled || leanEnabled
+    if (anyTool) {
+        migrated = listOf(
+            migrated,
+            nativeToolInstructions(
+                drawingEnabled = drawingEnabled,
+                calculatorEnabled = calculatorEnabled,
+                linearAlgebraEnabled = linearAlgebraEnabled,
+                leanEnabled = leanEnabled
+            )
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+    return migrated
+}
+
+private val NATIVE_TOOL_LIST_REGEX = Regex(
+    """\s*本轮可用工具：[\s\S]*?各工具的参数、命令语法和限制以 function schema 为准。"""
+)
+
+/** 3.0：原生 function calling。工具定义由 API schema 提供，正文不再充当传输协议。 */
+const val NATIVE_TOOL_PROTOCOL = """原生工具调用规则：
+1. 需要计算、绘图、矩阵/符号运算或 Lean 编译时，直接调用系统提供的 function 工具。除第 5 条的绘图展示外，不要在正文或思考中输出 [${'$'}${'$'}calc_start${'$'}${'$'}] 等旧标记，也不要把工具 JSON 当作正文展示。
+2. 工具结果由应用真实执行后返回。根据结果继续解题；仍需工具时可继续调用，工具往返没有预设次数上限，但每次调用都应有明确目的，避免无意义重复。
+3. 不得编造计算、绘图或编译结果。失败时根据错误修正参数；服务不可用则换用可靠的文字推导并如实说明。
+4. 工具轨迹会自动展示给用户。最终回答仍应完整解释关键结果与结论，不要只说“见上方工具”，不要重复粘贴大段工具参数。
+5. 绘图例外：调用 smath_draw 成功后，如果希望图形直接出现在回答正文里（用户不展开工具卡片也能看到），可以把同一段绘图命令用下面两个标记各占一行包起来再输出一次，应用会把它渲染成可缩放图像：
+[${'$'}${'$'}paint_start${'$'}${'$'}]
+function("sin(x)");
+[${'$'}${'$'}paint_end${'$'}${'$'}]
+这段标记只用于展示图形，不能代替 function 调用（图形仍要先由 smath_draw 真实执行）；计算、线代和 Lean 结果不要用这种标记重复输出。"""
+
+/** 3.0 初版的工具协议文本，只用于把旧会话里固化的提示词换成新版本。 */
+const val LEGACY_NATIVE_TOOL_PROTOCOL = """原生工具调用规则：
+1. 需要计算、绘图、矩阵/符号运算或 Lean 编译时，直接调用系统提供的 function 工具。不要在正文或思考中输出 [${'$'}${'$'}calc_start${'$'}${'$'}] 等旧标记，也不要把工具 JSON 当作正文展示。
+2. 工具结果由应用真实执行后返回。根据结果继续解题；仍需工具时可继续调用，工具往返没有预设次数上限，但每次调用都应有明确目的，避免无意义重复。
+3. 不得编造计算、绘图或编译结果。失败时根据错误修正参数；服务不可用则换用可靠的文字推导并如实说明。
+4. 工具轨迹会自动展示给用户。最终回答仍应完整解释关键结果与结论，不要只说“见上方工具”，不要重复粘贴大段工具参数。"""
+
+/** 2.x 正文标记协议仅为兼容旧会话保留；3.0 新请求不再注入。 */
 const val MULTI_STEP_TOOL_PROTOCOL = """多步工具调用（已启用）：
 1. 需要工具时，先用一句话说明你要算/画/验证什么，然后输出工具块；**输完工具块后立刻结束本轮输出**，不要继续推导，不要写总结、结语或“等待结果”之类的话。应用会真的执行工具，并把执行结果作为下一条消息发给你。
 2. **可以在思考过程里调用工具，而且请优先调用工具、再动笔写正文**：先用工具拿到真实数据，再基于结果组织答案，比先写结论再补验证可靠得多。
-3. 收到“工具执行结果”后，直接基于结果继续推理和书写；不要重复已经输出过的内容，也不要把同一段工具命令再贴一次。如果结果还需要继续算、继续画、继续编译，可以**再次**输出新的工具块，一次回答里累计最多 8 次。
+3. 收到“工具执行结果”后，直接基于结果继续推理和书写；不要重复已经输出过的内容，也不要把同一段工具命令再贴一次。如果结果还需要继续算、继续画、继续编译，可以**再次**输出新的工具块，直到任务完成。
 4. 没调用工具就不要声称“已计算/已验证/已画图/已编译”；也不要编造工具的执行结果，一切以应用返回的结果为准。
 5. 工具报错时，读懂错误原因（通常是语法、参数取值或缺少前提），修正后重试一次；仍然失败就改用其他方法，并在回答里说明失败原因。
 6. **呈现规则（很重要）**：在思考过程里调用的工具，其图形、数值、编译输出在界面上只在用户展开思考时才看得到。因此只要最终回答需要某张图、某个数值或某段编译结果，就**必须在正文里再输出一次对应的工具块**（或把结论完整写进正文），绝不要让图片或结果只留在思考里。"""
@@ -512,18 +625,13 @@ fun defaultProviders(): List<ProviderConfig> = listOf(
         kind = "deepseek",
         supportsThinking = true,
         colorIndex = 0
-    ),
-    ProviderConfig(
-        id = "chatgpt",
-        name = "ChatGPT",
-        baseUrl = "https://api.openai.com/v1",
-        models = listOf("gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o3-mini"),
-        defaultModel = "gpt-4o",
-        kind = "chatgpt",
-        supportsThinking = false,
-        colorIndex = 1
     )
 )
+
+/** 旧版本内置过 ChatGPT/OpenAI 预设；3.0 起不再预置，只保留用户自己添加的服务商。 */
+fun isLegacyBuiltInOpenAiProvider(provider: ProviderConfig): Boolean =
+    provider.apiKey.isBlank() &&
+        provider.baseUrl.trimEnd('/').equals("https://api.openai.com/v1", ignoreCase = true)
 
 fun defaultSettings(): AppSettings = AppSettings(
     providers = defaultProviders(),

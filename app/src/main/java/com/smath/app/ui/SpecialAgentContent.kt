@@ -95,14 +95,18 @@ fun SpecialAgentContent(
 ) {
     // 把渲染高度缓存下来：LazyColumn 回收条目后重新组合时直接用已知高度，
     // 避免 WebView 先以 20dp 出现再长高导致的滚动跳变。
-    fun cached(key: String): Int {
+    // 缓存键带上内容长度：内容变了（编辑、重新生成、流式增长）就不能复用旧高度，
+    // 否则“短内容的高度”会被套到“长内容”上，条目一进场就往上窜。
+    fun cached(key: String, text: String): Int {
         if (heights == null || heightKey == null) return 0
-        return heights[heightKey + "#" + key] ?: 0
+        return heights[heightKey + "#" + key + "@" + text.length] ?: 0
     }
 
-    fun record(key: String): (Int) -> Unit {
-        val full = if (heightKey == null) null else heightKey + "#" + key
-        if (full == null) return {}
+    fun record(key: String, text: String): (Int) -> Unit {
+        if (heightKey == null) return {}
+        // 流式期间高度一直在变，写进去只会污染缓存；等最终消息渲染时再记。
+        if (streaming) return {}
+        val full = heightKey + "#" + key + "@" + text.length
         return { value: Int ->
             heights?.set(full, value)
             onSegmentHeight?.invoke(full, value)
@@ -121,8 +125,8 @@ fun SpecialAgentContent(
             markdown = markdown,
             dark = dark,
             modifier = modifier,
-            cachedHeightPx = cached("body"),
-            onHeightMeasured = record("body"),
+            cachedHeightPx = cached("body", markdown),
+            onHeightMeasured = record("body", markdown),
             fontSizeSp = bodyFontSizeSp
         )
         return
@@ -143,8 +147,8 @@ fun SpecialAgentContent(
                         plain,
                         dark,
                         Modifier.fillMaxWidth(),
-                        cachedHeightPx = cached(key),
-                        onHeightMeasured = record(key),
+                        cachedHeightPx = cached(key, plain),
+                        onHeightMeasured = record(key, plain),
                         fontSizeSp = bodyFontSizeSp
                     )
                 }
@@ -184,8 +188,8 @@ fun SpecialAgentContent(
                     tail,
                     dark,
                     Modifier.fillMaxWidth(),
-                    cachedHeightPx = cached(key),
-                    onHeightMeasured = record(key),
+                    cachedHeightPx = cached(key, tail),
+                    onHeightMeasured = record(key, tail),
                     fontSizeSp = bodyFontSizeSp
                 )
             }

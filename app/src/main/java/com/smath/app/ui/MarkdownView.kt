@@ -31,7 +31,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-@SuppressLint("SetJavaScriptEnabled")
+// Lint 对匿名 JS bridge 的已标注方法存在误报；两个入口均已声明 @JavascriptInterface。
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun MarkdownView(
     markdown: String,

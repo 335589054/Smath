@@ -209,6 +209,7 @@
         content.addEventListener('touchend', endFormulaDrag, { passive: true });
         content.addEventListener('touchcancel', endFormulaDrag, { passive: true });
 
+        var lastReportedHeight = -1;
         function notify() {
             if (scheduled) return;
             scheduled = true;
@@ -220,19 +221,31 @@
                     document.body.scrollHeight,
                     content.scrollHeight
                 );
+                var value = Math.ceil(h) + 2;
+                // 高度没变就不重复上报：宿主侧会因此重新布局，滑动中会看到抖动。
+                if (value === lastReportedHeight) return;
+                lastReportedHeight = value;
                 if (window.SmathBridge && window.SmathBridge.onHeight) {
-                    window.SmathBridge.onHeight(Math.ceil(h) + 2);
+                    window.SmathBridge.onHeight(value);
                 }
             });
         }
 
-        if (window.ResizeObserver) {
-            new ResizeObserver(notify).observe(document.body);
+        // 字体/图片/KaTeX 往往在一次 rAF 之后才稳定，补两次延迟上报，
+        // 让宿主拿到的是最终高度，而不是“先矮后高”。
+        function notifyLater() {
+            notify();
+            setTimeout(notify, 160);
+            setTimeout(notify, 420);
         }
-        window.addEventListener('load', notify);
-        window.addEventListener('resize', notify);
+
+        if (window.ResizeObserver) {
+            new ResizeObserver(notifyLater).observe(document.body);
+        }
+        window.addEventListener('load', notifyLater);
+        window.addEventListener('resize', notifyLater);
         if (document.fonts && document.fonts.ready) {
-            document.fonts.ready.then(notify);
+            document.fonts.ready.then(notifyLater);
         }
 
         function escapeHtml(text) {

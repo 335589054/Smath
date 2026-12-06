@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,10 +29,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.smath.app.api.ProviderModelsApi
 import com.smath.app.data.AppSettings
 import com.smath.app.data.ThinkingLevel
 import com.smath.app.data.providerKindColor
@@ -46,6 +53,8 @@ fun ModelPickerSheet(
     onManage: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val chatViewModel: ChatViewModel = viewModel()
+    var discoveryProviderId by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -105,6 +114,18 @@ fun ModelPickerSheet(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = { discoveryProviderId = provider.id },
+                            enabled = provider.baseUrl.isNotBlank()
+                        ) {
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.width(16.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text("获取")
+                        }
                         if (!provider.hasKey) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -201,12 +222,35 @@ fun ModelPickerSheet(
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Text(
-                    text = "提示：DeepSeek 官方的 deepseek-flash 支持图片输入；ChatGPT 需选择支持视觉的模型。",
+                    text = "提示：DeepSeek 官方的 deepseek-flash 支持图片输入；其他服务商需选择支持视觉的模型。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
                 )
             }
         }
+    }
+
+    settings.providers.firstOrNull { it.id == discoveryProviderId }?.let { provider ->
+        ModelDiscoveryDialog(
+            baseUrl = provider.baseUrl,
+            apiKey = provider.apiKey,
+            existingModels = provider.models,
+            onDismiss = { discoveryProviderId = null },
+            onMerge = { selected ->
+                val merged = ProviderModelsApi.mergeModels(provider.models, selected)
+                chatViewModel.updateProvider(
+                    provider.copy(
+                        models = merged,
+                        defaultModel = when {
+                            merged.isEmpty() -> ""
+                            provider.defaultModel in merged -> provider.defaultModel
+                            else -> merged.first()
+                        }
+                    )
+                )
+                discoveryProviderId = null
+            }
+        )
     }
 }
