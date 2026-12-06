@@ -2,7 +2,7 @@
 
 Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，界面参考 DeepSeek 消费端 App，只做文字对话与图片输入，把「讲题」这件事做得尽量完整：学段与风格预设、Markdown 与公式渲染、网页搜索、会话文件夹、以及本地工具调用。
 
-最新版本 **3.0.8**：主界面中间的聊天滚动模块从零重写为独立文件 `ChatScrollPane.kt`（控制器 + 高度/滚动契约集中管理），并修复 3.0.7 暖 WebView 池复用导致的高度去重失效——空白与结尾截断消除。3.0.7 的防塌缩缓存键与暖池、3.0.4 的同帧锚点补偿、3.0.2/3.0.0 的各项功能保持不变。
+最新版本 **3.0.9**：修复暖 WebView 池复用后 JS 桥失效导致高度永不上报（页面大面积空白/结尾截断），以及高度缓存先写后通知导致同帧锚点补偿从未生效（跳变根因之一）。3.0.8 的聊天滚动模块重写（`ChatScrollPane.kt`）与其余各版功能保持不变。
 
 ## 功能
 
@@ -27,9 +27,9 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 
 从 [Releases](https://github.com/335589054/Smath/releases) 下载 APK 安装即可，minSdk 26（Android 8.0），targetSdk 35。
 
-当前源码版本 **3.0.8**（versionCode 28）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
+当前源码版本 **3.0.9**（versionCode 29）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
 
-`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md` 与 `docs/release-notes-3.0.8.md`。
+`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md` 与 `docs/release-notes-3.0.9.md`。
 
 ## 配置
 

@@ -110,8 +110,11 @@ fun SpecialAgentContent(
         // 高度，避免“流式条目撤下→最终条目从 20dp 重新长高”在生成结束那一刻的跳变。
         val full = heightKey + "#" + key
         return { value: Int ->
-            heights?.set(full, value)
+            // 先通知滚动模块再写缓存：滚动模块靠“旧值→新值”的差做同帧锚点补偿，
+            // 若先写缓存，它读到的旧值已等于新值，补偿会被静默跳过（真机日志里
+            // 一条 height 记录都没有就是这个原因）。
             onSegmentHeight?.invoke(full, value)
+            heights?.set(full, value)
         }
     }
 

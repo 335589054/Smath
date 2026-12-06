@@ -47,29 +47,8 @@ fun MarkdownView(
     var heightPx by remember { mutableIntStateOf(cachedHeightPx) }
     var ready by remember { mutableStateOf(false) }
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val bridgeRef = remember { arrayOfNulls<MarkdownBridge>(1) }
     val gson = remember { Gson() }
-
-    val bridge = remember {
-        object {
-            @JavascriptInterface
-            fun onHeight(value: Int) {
-                if (value > 0) {
-                    mainHandler.post {
-                        heightPx = value
-                        onHeightMeasured?.invoke(value)
-                    }
-                }
-            }
-
-            @JavascriptInterface
-            fun onFormulaLock(locked: Boolean) {
-                mainHandler.post {
-                    webViewRef[0]?.parent?.requestDisallowInterceptTouchEvent(locked)
-                }
-            }
-        }
-    }
 
     AndroidView(
         modifier = modifier
@@ -80,7 +59,24 @@ fun MarkdownView(
             // 主线程被占住几百毫秒，fling 丢帧后下一帧落点极远＝肉眼瞬移。
             // 现在优先复用池里已加载好 markdown.html 的暖 WebView。
             val pooled = MarkdownWebViewPool.acquire()
-            (pooled ?: WebView(ctx)).apply {
+            val view = pooled?.first ?: WebView(ctx)
+            // bridge 与 WebView 同生命周期、只注入一次：addJavascriptInterface 注入的
+            // 对象在已加载页面里不会因 remove+re-add 而刷新，旧做法（回收时 remove、
+            // 复用时 re-add）会让暖视图的 window.SmathBridge 失效＝高度永不上报＝
+            // 盒子停在初值（空白/截断）。改为桥常驻、只换回调指向。
+            val bridge = pooled?.second ?: MarkdownBridge().also {
+                view.addJavascriptInterface(it, "SmathBridge")
+            }
+            bridge.view = view
+            bridge.heightSink = { value ->
+                heightPx = value
+                onHeightMeasured?.invoke(value)
+            }
+            bridge.lockSink = { locked ->
+                view.parent?.requestDisallowInterceptTouchEvent(locked)
+            }
+            bridgeRef[0] = bridge
+            view.apply {
                 if (pooled == null) {
                     setBackgroundColor(Color.TRANSPARENT)
                     settings.javaScriptEnabled = true
@@ -99,19 +95,18 @@ fun MarkdownView(
                     overScrollMode = View.OVER_SCROLL_NEVER
                     isNestedScrollingEnabled = false
                 }
-                setOnTouchListener { view, event ->
+                setOnTouchListener { v, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN ->
-                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
                         // 公式横向滚动手势的锁必须在抬手/取消时立刻解除；只靠 JS 的
                         // touchend 在部分机型上会漏（手势被上层抢走时只发 cancel），
                         // 锁残留会让后续整段手势不被列表拦截，表现为滑动突然失效/跳变。
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                     false
                 }
-                addJavascriptInterface(bridge, "SmathBridge")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
@@ -148,6 +143,7 @@ fun MarkdownView(
                 }
                 webViewRef[0] = this
             }
+            view
         },
         update = { view ->
             webViewRef[0] = view
@@ -169,12 +165,18 @@ fun MarkdownView(
     DisposableEffect(Unit) {
         onDispose {
             val view = webViewRef[0]
+            val bridge = bridgeRef[0]
             webViewRef[0] = null
+            bridgeRef[0] = null
+            // 只断回调指向，不 removeJavascriptInterface：桥随视图常驻，暖视图复用后
+            // window.SmathBridge 仍然有效，高度上报不会断。
+            bridge?.heightSink = null
+            bridge?.lockSink = null
+            bridge?.view = null
             view?.let {
-                it.removeJavascriptInterface("SmathBridge")
-                if (ready) {
+                if (ready && bridge != null) {
                     // 暖视图回池复用，不 destroy：回收/重进不再触发 WebView 初始化卡顿。
-                    MarkdownWebViewPool.release(it)
+                    MarkdownWebViewPool.release(it, bridge)
                 } else {
                     it.stopLoading()
                     it.loadUrl("about:blank")
@@ -185,16 +187,40 @@ fun MarkdownView(
     }
 }
 
+/**
+ * 与 WebView 同生命周期的常驻 JS 桥：注入一次，复用时只换回调指向。
+ * addJavascriptInterface 的对象在已加载页面里不会因 remove+re-add 刷新，
+ * 所以桥必须常驻，否则暖视图的高度上报会永久失效。
+ */
+private class MarkdownBridge {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    var view: WebView? = null
+    var heightSink: ((Int) -> Unit)? = null
+    var lockSink: ((Boolean) -> Unit)? = null
+
+    @JavascriptInterface
+    fun onHeight(value: Int) {
+        if (value > 0) {
+            mainHandler.post { heightSink?.invoke(value) }
+        }
+    }
+
+    @JavascriptInterface
+    fun onFormulaLock(locked: Boolean) {
+        mainHandler.post { lockSink?.invoke(locked) }
+    }
+}
+
 /** 暖 WebView 池：页面已加载 markdown.html，复用时只需 evaluateJavascript 重渲。 */
 private object MarkdownWebViewPool {
     private const val MAX = 8
-    private val pool = ArrayDeque<WebView>()
+    private val pool = ArrayDeque<Pair<WebView, MarkdownBridge>>()
 
-    fun acquire(): WebView? = synchronized(pool) { pool.removeFirstOrNull() }
+    fun acquire(): Pair<WebView, MarkdownBridge>? = synchronized(pool) { pool.removeFirstOrNull() }
 
-    fun release(view: WebView) {
+    fun release(view: WebView, bridge: MarkdownBridge) {
         synchronized(pool) {
-            if (pool.size < MAX) pool.addLast(view) else view.destroy()
+            if (pool.size < MAX) pool.addLast(view to bridge) else view.destroy()
         }
     }
 }
