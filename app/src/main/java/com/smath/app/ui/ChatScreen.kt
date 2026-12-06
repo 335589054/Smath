@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,7 +34,6 @@ import com.smath.app.data.providerKindColor
 import com.smath.app.export.ConversationExport
 import com.smath.app.util.ImageUtils
 import java.io.File
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -100,7 +98,8 @@ fun ChatScreen(
     var stickToBottom by remember(active?.id) { mutableStateOf(true) }
     // 手指正在拖动列表
     var userDragging by remember(active?.id) { mutableStateOf(false) }
-    val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
+    // reverseLayout 下“还能往更新的方向滚”= canScrollBackward（偏移还能减小）。
+    val canScrollBackward by remember { derivedStateOf { listState.canScrollBackward } }
     // 列表视口高度（键盘弹出/收起时会变），用数组避免写入触发重组。
     val viewportHeight = remember { intArrayOf(0) }
 
@@ -194,21 +193,12 @@ fun ChatScreen(
         }
     }
 
-    /** 贴到真实内容底部，不把最后一个长条目的顶部强制对齐到视口。 */
+    /**
+     * 列表是 reverseLayout：索引 0（免责声明/最新一条）永远贴在视口底边，
+     * 偏移 0 就是“对话结尾”。贴底只需要回到偏移 0，不需要逐帧追高度。
+     */
     suspend fun pinToBottom() {
-        repeat(3) {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            if (total == 0) return
-            val last = info.visibleItemsInfo.lastOrNull() ?: return
-            if (last.index < total - 1) {
-                listState.scrollBy(2_000_000f)
-                return@repeat
-            }
-            val gap = info.viewportEndOffset - info.afterContentPadding - (last.offset + last.size)
-            if (gap >= 0) return
-            listState.scrollBy((-gap).toFloat())
-        }
+        listState.scrollToItem(0)
     }
 
     /**
@@ -243,8 +233,20 @@ fun ChatScreen(
 
     fun jumpToMessage(index: Int) {
         if (index < 0) return
+        // 数据顺序已反转为“新→旧”，再叠加底部的免责声明与流式条目两个固定项。
+        val reversed = (chatMessages.size - 1 - index) + 1 + (if (liveStreaming != null) 1 else 0)
         stickToBottom = false
-        scope.launch { listState.animateScrollToItem(index) }
+        scope.launch {
+            listState.animateScrollToItem(reversed.coerceAtLeast(0))
+            // reverseLayout 默认把条目底边对齐视口底边；比视口高的条目要把顶边露出来。
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == reversed }
+            if (item != null) {
+                val viewport = info.viewportEndOffset - info.viewportStartOffset
+                val overflow = item.size - viewport
+                if (overflow > 0) listState.scrollToItem(reversed, overflow)
+            }
+        }
     }
 
     fun openPresetConfiguration(preset: AgentPreset) {
@@ -262,28 +264,15 @@ fun ChatScreen(
     LaunchedEffect(active?.id) {
         stickToBottom = true
         userDragging = false
-        delay(60)
-        if (active == null) {
-            listState.scrollToItem(0)
-        } else {
-            repeat(6) {
-                if (!stickToBottom || userDragging) return@LaunchedEffect
-                pinToBottom()
-                withFrameNanos { }
-                delay(90)
-            }
-        }
+        // reverseLayout 偏移 0 即对话结尾；切换会话时回到偏移 0。
+        listState.scrollToItem(0)
     }
 
-    // 生成结束时只对齐一次底部，随后不再自动滚动，页面高度保持稳定。
+    // 生成结束时只对齐一次底部；reverseLayout 下偏移 0 天然贴底，页面高度保持稳定。
     LaunchedEffect(streaming == null, active?.id) {
         if (streaming != null) return@LaunchedEffect
         if (!stickToBottom || userDragging) return@LaunchedEffect
-        repeat(2) {
-            if (!stickToBottom || userDragging) return@LaunchedEffect
-            pinToBottom()
-            delay(70)
-        }
+        pinToBottom()
     }
 
     LaunchedEffect(listState) {
@@ -300,7 +289,7 @@ fun ChatScreen(
         snapshotFlow { listState.isScrollInProgress }
             .drop(1) // 跳过初始值，避免刚进入会话就被判定成“用户滚过”
             .collect { scrolling ->
-                if (!scrolling) stickToBottom = !listState.canScrollForward
+                if (!scrolling) stickToBottom = !listState.canScrollBackward
             }
     }
 
@@ -377,11 +366,16 @@ fun ChatScreen(
         ) {
             LazyColumn(
                 state = listState,
+                // 聊天列表标准做法：reverseLayout 让最新消息钉在视口底边（偏移 0）。
+                // 往历史方向翻时，新组合的条目从“非锚点侧”进入，WebView 异步量高
+                // 不再推动锚点，也就不会把整页拽走（正向列表向上滑必跳的根因）。
+                // 空会话仍用正向布局，让欢迎页从顶部开始而不是沉在底边。
+                reverseLayout = chatMessages.isNotEmpty() || liveStreaming != null,
                 modifier = Modifier.widthIn(max = 880.dp).fillMaxWidth().fillMaxHeight(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp)
             ) {
-                if (chatMessages.isEmpty()) {
+                if (chatMessages.isEmpty() && liveStreaming == null) {
                     item(key = "welcome") {
                         V3Welcome(
                             presets = settings.presets,
@@ -394,7 +388,34 @@ fun ChatScreen(
                         )
                     }
                 }
-                itemsIndexed(chatMessages, key = { _, message -> message.id }) { _, message ->
+                item(key = "disclaimer") {
+                    Text(
+                        text = "内容由 AI 生成，请仔细甄别",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        textAlign = TextAlign.Center
+                    )
+                }
+                if (liveStreaming != null) {
+                    item(key = "streaming") {
+                        V3StreamingMessage(
+                            streaming = liveStreaming,
+                            dark = dark,
+                            drawingCanvasSize = settings.drawingCanvasSize,
+                            thinkingExpanded = thinkingStates[V3_STREAMING_THINKING_KEY] == true,
+                            onToggleThinking = {
+                                thinkingStates[V3_STREAMING_THINKING_KEY] =
+                                    !(thinkingStates[V3_STREAMING_THINKING_KEY] ?: false)
+                            },
+                            heights = markdownHeights,
+                            onSegmentHeight = { key, value ->
+                                onMarkdownHeight(key, value)
+                            }
+                        )
+                    }
+                }
+                itemsIndexed(chatMessages.asReversed(), key = { _, message -> message.id }) { _, message ->
                     if (message.isUser) {
                         V3UserMessage(
                             message = message,
@@ -428,33 +449,6 @@ fun ChatScreen(
                             }
                         )
                     }
-                }
-                if (liveStreaming != null) {
-                    item(key = "streaming") {
-                        V3StreamingMessage(
-                            streaming = liveStreaming,
-                            dark = dark,
-                            drawingCanvasSize = settings.drawingCanvasSize,
-                            thinkingExpanded = thinkingStates[V3_STREAMING_THINKING_KEY] == true,
-                            onToggleThinking = {
-                                thinkingStates[V3_STREAMING_THINKING_KEY] =
-                                    !(thinkingStates[V3_STREAMING_THINKING_KEY] ?: false)
-                            },
-                            heights = markdownHeights,
-                            onSegmentHeight = { key, value ->
-                                onMarkdownHeight(key, value)
-                            }
-                        )
-                    }
-                }
-                item(key = "disclaimer") {
-                    Text(
-                        text = "内容由 AI 生成，请仔细甄别",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        textAlign = TextAlign.Center
-                    )
                 }
             }
         }
@@ -494,7 +488,7 @@ fun ChatScreen(
                     onViewAnswer = { jumpToMessage(lastAnswerIndex) },
                     canJump = canJump,
                     onOpenJump = { showJumpSheet = true },
-                    canJumpBottom = canScrollForward,
+                    canJumpBottom = canScrollBackward,
                     onJumpBottom = {
                         stickToBottom = true
                         userDragging = false

@@ -169,7 +169,12 @@ fun SpecialAgentContent(
                 if (!closed) {
                     PendingBlock("正在做符号计算…")
                 } else {
-                    LinearAlgebraBlock(source = body.trim(), dark = dark)
+                    LinearAlgebraBlock(
+                        source = body.trim(),
+                        dark = dark,
+                        cachedHeightPx = cached("linalg${match.range.first}", body),
+                        onHeightMeasured = record("linalg${match.range.first}", body)
+                    )
                 }
             } else {
                 if (!closed) {
@@ -764,7 +769,12 @@ private fun CalculatorBlock(expression: String) {
     }
 }
 @Composable
-private fun LinearAlgebraBlock(source: String, dark: Boolean) {
+private fun LinearAlgebraBlock(
+    source: String,
+    dark: Boolean,
+    cachedHeightPx: Int = 0,
+    onHeightMeasured: ((Int) -> Unit)? = null
+) {
     val results = remember(source) { LinearAlgebraTool.runBlock(source) }
     val clipboard = LocalClipboardManager.current
     val d = "$"
@@ -831,7 +841,12 @@ private fun LinearAlgebraBlock(source: String, dark: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                MarkdownView(markdown = preview, dark = dark)
+                MarkdownView(
+                    markdown = preview,
+                    dark = dark,
+                    cachedHeightPx = cachedHeightPx,
+                    onHeightMeasured = onHeightMeasured
+                )
             }
         }
     }

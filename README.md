@@ -2,7 +2,7 @@
 
 Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，界面参考 DeepSeek 消费端 App，只做文字对话与图片输入，把「讲题」这件事做得尽量完整：学段与风格预设、Markdown 与公式渲染、网页搜索、会话文件夹、以及本地工具调用。
 
-最新版本 **3.0.2**：修复主对话上下滑动时的异常跳转（思考块、工具卡不再整行可点，高度缓存按内容区分并只在高度真正变化时上报），生成结束后页面高度保持稳定；输入框单行文字垂直居中；移除内置 OpenAI / ChatGPT 预设模型；绘图工具可在回答正文里用 paint 标记直接渲染出图。3.0.0 的原生 Agent 前端、无限轮工具调用、一键获取模型与 Lean 请求文档保持不变。
+最新版本 **3.0.3**：会话列表改为 reverseLayout 聊天结构，彻底修复向上惯性滑动经过条目开头时的异常跳转（异步量高不再推动滚动锚点），生成结束后页面高度稳定；3.0.2 的输入框居中、移除内置 OpenAI 预设、绘图正文出图保持不变。3.0.0 的原生 Agent 前端、无限轮工具调用、一键获取模型与 Lean 请求文档保持不变。
 
 ## 功能
 
@@ -27,9 +27,9 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 
 从 [Releases](https://github.com/335589054/Smath/releases) 下载 APK 安装即可，minSdk 26（Android 8.0），targetSdk 35。
 
-当前源码版本 **3.0.2**（versionCode 22）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
+当前源码版本 **3.0.3**（versionCode 23）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
 
-`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md` 与 `docs/release-notes-3.0.2.md`。
+`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md` 与 `docs/release-notes-3.0.3.md`。
 
 ## 配置
 

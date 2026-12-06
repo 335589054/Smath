@@ -454,7 +454,10 @@ internal fun V3AssistantMessage(
                 dark = dark,
                 expanded = thinkingExpanded,
                 onToggleExpanded = onToggleThinking,
-                drawingCanvasSize = drawingCanvasSize
+                drawingCanvasSize = drawingCanvasSize,
+                heightKey = message.id + ":reasoning",
+                heights = heights,
+                onSegmentHeight = onSegmentHeight
             )
         }
         if (message.toolTrace.isNotEmpty()) {
@@ -536,7 +539,10 @@ internal fun V3StreamingMessage(
                 dark = dark,
                 expanded = thinkingExpanded,
                 onToggleExpanded = onToggleThinking,
-                drawingCanvasSize = drawingCanvasSize
+                drawingCanvasSize = drawingCanvasSize,
+                heightKey = streaming.messageId + ":reasoning",
+                heights = heights,
+                onSegmentHeight = onSegmentHeight
             )
         }
         if (streaming.toolEvents.isNotEmpty()) {
@@ -626,7 +632,10 @@ private fun V3ReasoningBlock(
     dark: Boolean,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
-    drawingCanvasSize: Int
+    drawingCanvasSize: Int,
+    heightKey: String? = null,
+    heights: MutableMap<String, Int>? = null,
+    onSegmentHeight: ((String, Int) -> Unit)? = null
 ) {
     var nowMs by remember(startedAt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(active, startedAt) {
@@ -720,7 +729,10 @@ private fun V3ReasoningBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 12.dp, top = 5.dp, bottom = 4.dp),
-                bodyFontSizeSp = MaterialTheme.typography.bodySmall.fontSize.value
+                bodyFontSizeSp = MaterialTheme.typography.bodySmall.fontSize.value,
+                heightKey = heightKey,
+                heights = heights,
+                onSegmentHeight = onSegmentHeight
             )
         }
     }
