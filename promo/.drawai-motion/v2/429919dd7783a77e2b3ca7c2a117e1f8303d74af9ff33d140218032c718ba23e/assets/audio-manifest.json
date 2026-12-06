@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "fs:541865",
+      "title": "Minimal Ambient",
+      "author": "gabymmp",
+      "seconds": 27,
+      "preview": "https://cdn.freesound.org/previews/541/541865_8984130-hq.mp3",
+      "pageUrl": "https://freesound.org/people/gabymmp/sounds/541865/",
+      "license": "CC0-1.0",
+      "licenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/",
+      "provider": "freesound",
+      "file": "sfx/fs-541865.mp3",
+      "bytes": 574704,
+      "sha256": "acc1d62c2d886aaa308ddc6ca7ba5913139d6f35d383137da8f672e45336379e",
+      "downloadKind": "mp3-preview-hq",
+      "isPreview": true,
+      "downloadedAt": "2026-12-06T11:40:13.361Z",
+      "changes": [],
+      "analysis": {
+        "sampleRate": 22050,
+        "channels": 1,
+        "seconds": 27,
+        "peakDb": -6.22,
+        "rmsDb": -20.12,
+        "suggestedGainDb": 4,
+        "energyWindowSeconds": 0.01,
+        "energyPeakSeconds": 0.655,
+        "activeStartSeconds": 0,
+        "activeEndSeconds": 25.08
+      }
+    }
+  ]
+}

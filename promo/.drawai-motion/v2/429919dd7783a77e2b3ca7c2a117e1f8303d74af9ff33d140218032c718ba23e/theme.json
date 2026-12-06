@@ -1,0 +1,13 @@
+{
+  "name": "custom",
+  "tokens": {
+    "page": "#1D2731",
+    "surface": "#E9EEF2",
+    "field": "#F7F9FB",
+    "text": "#25313D",
+    "muted": "#8C9AA8",
+    "accent": "#FF5A36",
+    "border": "#CDD6DE"
+  },
+  "at": "2026-12-06T11:31:44.820Z"
+}

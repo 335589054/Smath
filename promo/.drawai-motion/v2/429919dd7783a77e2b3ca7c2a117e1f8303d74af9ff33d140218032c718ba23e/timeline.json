@@ -1,0 +1,242 @@
+{
+  "version": 1,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "durationInFrames": 900,
+  "shots": [
+    {
+      "id": "shot-1",
+      "file": "scene-0.tsx",
+      "startFrame": 0,
+      "durationFrames": 138,
+      "card": "glitch-cycle",
+      "style": "glitch-cycle"
+    },
+    {
+      "id": "shot-2",
+      "file": "scene-1.tsx",
+      "startFrame": 138,
+      "durationFrames": 124,
+      "card": "scroll-brake-moves",
+      "style": "changelog-scroll-brake"
+    },
+    {
+      "id": "shot-3",
+      "file": "scene-2.tsx",
+      "startFrame": 262,
+      "durationFrames": 124,
+      "card": "timeline-travel",
+      "style": "timeline-travel"
+    },
+    {
+      "id": "shot-4",
+      "file": "scene-3.tsx",
+      "startFrame": 386,
+      "durationFrames": 158,
+      "card": "chart-live-moves",
+      "style": "oscilloscope-stream"
+    },
+    {
+      "id": "shot-5",
+      "file": "scene-4.tsx",
+      "startFrame": 544,
+      "durationFrames": 124,
+      "card": "scroll-brake-moves",
+      "style": "brake-reticle-lock"
+    },
+    {
+      "id": "shot-6",
+      "file": "scene-5.tsx",
+      "startFrame": 668,
+      "durationFrames": 123,
+      "card": "document-typewriter-reveal",
+      "style": "document-typewriter-reveal"
+    },
+    {
+      "id": "shot-7",
+      "file": "scene-6.tsx",
+      "startFrame": 791,
+      "durationFrames": 109,
+      "card": "logo-shrink-wordmark-lockup",
+      "style": "logo-shrink-wordmark-lockup"
+    }
+  ],
+  "style": {
+    "slug": "19-paperclip",
+    "name": "粗描边贴纸科普",
+    "commit": "49052d80bfaf9fa8412cc9710530e5e95a3b8d8c",
+    "palette": {
+      "page": "#1D2731",
+      "surface": "#E9EEF2",
+      "field": "#F7F9FB",
+      "text": "#25313D",
+      "muted": "#8C9AA8",
+      "accent": "#FF5A36",
+      "border": "#CDD6DE"
+    },
+    "fonts": {
+      "display": "\"Inter\",\"Noto Sans SC\",sans-serif",
+      "text": "\"Inter\",\"Noto Sans SC\",sans-serif",
+      "mono": "\"JetBrains Mono\",monospace"
+    },
+    "rhythm": {
+      "bpm": 120,
+      "fps": 30,
+      "duration": 10,
+      "aspect": "16:9",
+      "cutFrames": 15
+    },
+    "signature": [
+      "世界是一块 2400×5900 的手机屏，#E9EEF2 底 + 48px 网点",
+      "没有切镜：16 个相机关键帧，z 从 1.06 压到 0.2",
+      "所有素材白描边 10px（长边的 2.3%），paint-order: stroke",
+      "章节头 = 20×20 橙方块 + 中文 30px + Inter 大写 .18em",
+      "只有 #25313D 墨 + #FF5A36 一个强调色，没有渐变填充"
+    ],
+    "engine": "canvas2d",
+    "engines": [
+      "canvas2d"
+    ],
+    "engineNote": "Canvas2D 粗描边小人：手写感靠逐帧画路径，不是字体排版。",
+    "engineFiles": [
+      "demos/19-paperclip/index.html"
+    ],
+    "motion": {
+      "motionBlur": {
+        "samples": 1,
+        "shutter": 0.5
+      },
+      "transitions": "cut",
+      "impact": false,
+      "camera": true,
+      "grain": {
+        "size": null
+      },
+      "secondary": [],
+      "feather": false,
+      "files": [
+        "demos/19-paperclip/index.html"
+      ]
+    }
+  },
+  "audio": [
+    {
+      "id": "cue-23ed6f27",
+      "file": "sfx/fs-541865.mp3",
+      "role": "bgm",
+      "from": 0,
+      "durationInFrames": 900,
+      "gainDb": -13,
+      "fadeIn": 36,
+      "fadeOut": 48,
+      "trimStart": 0,
+      "loop": true,
+      "duck": true
+    },
+    {
+      "id": "cue-f7e66110",
+      "file": "builtin/impact.wav",
+      "role": "sfx",
+      "from": 17,
+      "durationInFrames": 30,
+      "gainDb": -14,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-e7759644",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 135,
+      "durationInFrames": 15,
+      "gainDb": -9,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-f766cb26",
+      "file": "builtin/impact.wav",
+      "role": "sfx",
+      "from": 197,
+      "durationInFrames": 30,
+      "gainDb": -13,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-cb0a7f7e",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 258,
+      "durationInFrames": 15,
+      "gainDb": -10,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-d9dcd0c3",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 383,
+      "durationInFrames": 15,
+      "gainDb": -11,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-e1e58bf3",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 541,
+      "durationInFrames": 15,
+      "gainDb": -10,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-562ed82c",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 665,
+      "durationInFrames": 15,
+      "gainDb": -11,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    },
+    {
+      "id": "cue-1c9de0de",
+      "file": "builtin/whoosh.wav",
+      "role": "sfx",
+      "from": 788,
+      "durationInFrames": 18,
+      "gainDb": -9,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "trimStart": 0,
+      "loop": false,
+      "duck": false
+    }
+  ]
+}

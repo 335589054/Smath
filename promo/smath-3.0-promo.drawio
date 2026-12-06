@@ -1,0 +1,118 @@
+<mxfile host="drawai" type="device">
+  <diagram id="promo0" name="Smath 3.0 宣传片">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2200" pageHeight="1400" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <object label="Smath 3.0 宣传片｜1920×1080 · 30fps · 30s" drawaiMedia="1" drawaiMotion="1" motion="{&quot;version&quot;:1,&quot;prompt&quot;:&quot;&quot;,&quot;mode&quot;:&quot;scene&quot;,&quot;width&quot;:1280,&quot;height&quot;:720,&quot;fps&quot;:30,&quot;duration&quot;:12,&quot;results&quot;:[]}" id="n1">
+          <mxCell id="n1" style="shape=image;imageAspect=0;image=data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%231f1f1f%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2245%22%20r%3D%2220%22%20fill%3D%22%23ffffff%22%20fill-opacity%3D%220.92%22%2F%3E%3Cpath%20d%3D%22M74%2035%20L74%2055%20L94%2045%20Z%22%20fill%3D%22%231f1f1f%22%2F%3E%3C%2Fsvg%3E;" vertex="1" parent="1">
+            <mxGeometry x="640" y="80" width="480" height="270" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="整片风格：赛博 HUD·FUI（22-hud）" drawaiMgStyle="1" mgStyleSlug="22-hud" mgStyleCommit="49052d80bfaf9fa8412cc9710530e5e95a3b8d8c" id="n2">
+          <mxCell id="n2" style="rounded=1;arcSize=10;whiteSpace=wrap;fontSize=14;fontColor=#5a4a1a;fillColor=#fdf6e3;strokeColor=#c9a227;" vertex="1" parent="1">
+            <mxGeometry x="80" y="80" width="300" height="120" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="glitch-cycle｜终端状态播报" drawaiShotCard="1" shotCardId="glitch-cycle" shotStyleKey="glitch-cycle" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n3">
+          <mxCell id="n3" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="80" y="460" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="changelog-scroll-brake｜纵向列表急刹" drawaiShotCard="1" shotCardId="scroll-brake-moves" shotStyleKey="changelog-scroll-brake" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n4">
+          <mxCell id="n4" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="380" y="460" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="timeline-travel｜版本刻度横移" drawaiShotCard="1" shotCardId="timeline-travel" shotStyleKey="timeline-travel" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n5">
+          <mxCell id="n5" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="680" y="460" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="oscilloscope-stream｜日志波形" drawaiShotCard="1" shotCardId="chart-live-moves" shotStyleKey="oscilloscope-stream" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n6">
+          <mxCell id="n6" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="980" y="460" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="brake-reticle-lock｜锁定咬合" drawaiShotCard="1" shotCardId="scroll-brake-moves" shotStyleKey="brake-reticle-lock" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n7">
+          <mxCell id="n7" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="1280" y="460" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="document-typewriter-reveal｜界面落版" drawaiShotCard="1" shotCardId="document-typewriter-reveal" shotStyleKey="document-typewriter-reveal" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n8">
+          <mxCell id="n8" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="80" y="720" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <object label="logo-shrink-wordmark-lockup｜品牌定妆" drawaiShotCard="1" shotCardId="logo-shrink-wordmark-lockup" shotStyleKey="logo-shrink-wordmark-lockup" shotCommit="1266a3ec4831289c4d893d42dd5102723658039a" id="n9">
+          <mxCell id="n9" style="rounded=1;arcSize=12;whiteSpace=wrap;fontSize=14;fontColor=#44336b;fillColor=#eeeafa;strokeColor=#9482dc;" vertex="1" parent="1">
+            <mxGeometry x="380" y="720" width="320" height="210" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="e1" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n2" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="400" y="215" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e2" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=0;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n3" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="220" y="350" />
+            <mxPoint x="700" y="350" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=0;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n4" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="520" y="350" />
+            <mxPoint x="780" y="350" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=0;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n5" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="820" y="350" />
+            <mxPoint x="860" y="350" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e5" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=0;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n6" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="1120" y="350" />
+            <mxPoint x="940" y="350" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e6" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=0;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n7" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="1420" y="350" />
+            <mxPoint x="1020" y="350" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e7" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n8" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="420" y="660" />
+            <mxPoint x="1080" y="660" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e8" style="rounded=1;html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0.5;entryY=1;endArrow=classic;drawaiRoutingMode=manual;" edge="1" parent="1" source="n9" target="n1">
+          <mxGeometry relative="1" as="geometry">
+          <Array as="points">
+            <mxPoint x="720" y="660" />
+            <mxPoint x="900" y="660" />
+          </Array>
+        </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

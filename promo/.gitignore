@@ -1,0 +1,6 @@
+# 渲染产物与体量大的内置字体不入库（字体由插件素材包提供，源文件才是要提交的）
+.drawai-motion/**/.out/
+.drawai-motion/**/node_modules/
+.drawai-motion/**/assets/fonts/
+.drawai-cache/
+*.drawai.media/
