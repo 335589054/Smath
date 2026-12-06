@@ -27,6 +27,7 @@
 ## 视觉与声音
 
 - 整片风格：`19-paperclip`（粗描边贴纸科普）——浅灰纸 `#E9EEF2` + 48px 网点 `#C5CFD8`、白色描边贴纸、墨色 `#25313D`、唯一强调色橙 `#FF5A36`；字体 Inter / Noto Sans SC / JetBrains Mono；引擎为 Canvas 2D 逐帧重画。
+- 全片恒定元素：每镜左上角章节头（`01 / 02 …` 中文标题 + 英文小标）、右下角页码 `01 — 07`、底边一条随镜头推进的橙色章节进度条（`kit.ts` 的 `progress()`，落在 4:3 裁切范围内，所以两个封面都完整）。
 - 声音：有字幕、无旁白。BGM 用 Freesound `fs:541865`（Minimal Ambient，CC0-1.0，−13dB、循环、旁白位让路），另有 6 处 whoosh 与 2 处 impact 点缀。
 
 ## 改片
