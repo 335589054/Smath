@@ -356,6 +356,9 @@
         }
 
         function render(markdown, dark) {
+            // 暖池复用时高度去重是“每个 WebView”的：不重置的话，新内容高度若恰好
+            // 等于上一条内容的上报值就不上报，宿主盒子会停在旧高度＝空白/截断。
+            lastReportedHeight = -1;
             document.documentElement.classList.toggle('dark', !!dark);
             var text = markdown || '';
             var prepared = protectMath(text);

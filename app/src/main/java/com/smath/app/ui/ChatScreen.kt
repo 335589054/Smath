@@ -37,7 +37,6 @@ import java.io.File
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
-private const val V3_STREAMING_THINKING_KEY = "streaming"
 private const val V3_PENDING_NODE_ID = "pending-edit-node"
 
 /**
@@ -97,14 +96,8 @@ fun ChatScreen(
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var stickToBottom by remember(active?.id) { mutableStateOf(true) }
-    // 手指正在拖动列表
-    var userDragging by remember(active?.id) { mutableStateOf(false) }
-    // 正向列表：还能往更新的方向滚 = canScrollForward。
-    val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
-    // 列表视口高度（键盘弹出/收起时会变），用数组避免写入触发重组。
-    val viewportHeight = remember { intArrayOf(0) }
+    // 聊天滚动模块（ChatScrollPane.kt）自带列表状态与贴底/跳转协调，这里只持控制器。
+    val scrollController = rememberChatScrollController()
 
     LaunchedEffect(externalDraftImage) {
         val path = externalDraftImage
@@ -196,32 +189,12 @@ fun ChatScreen(
         }
     }
 
-    /**
-     * 是否允许自动贴底：只有用户没有拖动、列表也没有在惯性滑动时才允许。
-     * 之前只判断拖动结束，惯性滑动期间来一个 token 就会把用户甩到对话结尾。
-     */
-    fun autoFollowAllowed(): Boolean = stickToBottom && !userDragging && !listState.isScrollInProgress
-
     val displayPresetId = active?.presetId?.takeIf { it.isNotBlank() } ?: selectedPresetId
     val activePreset = settings.presets.firstOrNull { it.id == displayPresetId } ?: settings.presets.firstOrNull()
     val exportableConversation = active?.takeIf { it.messages.isNotEmpty() && streaming == null }
     val chatMessages = viewModel.visibleMessages(active)
     // 最终消息已经落库时不再画流式条目：否则两条同 id 的内容会同时出现一帧，页面会先长后短地跳一下。
     val liveStreaming = streaming?.takeIf { live -> chatMessages.none { it.id == live.messageId } }
-    // 正向列表数据顺序：[欢迎页(仅空会话)] + 消息(旧→新) + [流式] + 免责声明。
-    val welcomeOffset = if (chatMessages.isEmpty() && liveStreaming == null) 1 else 0
-    val bottomItemIndex = welcomeOffset + chatMessages.size + (if (liveStreaming != null) 1 else 0)
-
-    /** 贴底 = 把最后一个条目（免责声明）的底边对齐视口底边。 */
-    suspend fun pinToBottom() {
-        android.util.Log.d(
-            "SmathScroll",
-            "pin bottom=$bottomItemIndex stick=$stickToBottom drag=$userDragging scrolling=${listState.isScrollInProgress}"
-        )
-        listState.scrollToItem(bottomItemIndex, Int.MAX_VALUE)
-    }
-    val lastUserId = chatMessages.lastOrNull { it.isUser }?.id
-    val lastMessageId = chatMessages.lastOrNull()?.id
     val lastAssistantIndex = chatMessages.indexOfLast { it.isAssistant }
     val lastAnswerIndex = when {
         liveStreaming != null -> chatMessages.size
@@ -238,15 +211,6 @@ fun ChatScreen(
     val contextTokens = if (streaming != null && livePrompt > 0L) livePrompt else active?.lastPromptTokens ?: 0L
     val contextWindow = contextWindowFor(settings.activeModel)
 
-    fun jumpToMessage(index: Int) {
-        if (index < 0) return
-        stickToBottom = false
-        scope.launch {
-            // 正向列表 animateScrollToItem 默认把条目顶边对齐视口顶边，长条目也能从头看。
-            listState.animateScrollToItem(index + welcomeOffset)
-        }
-    }
-
     fun openPresetConfiguration(preset: AgentPreset) {
         showPresetLibrary = false
         presetSheetIsNew = false
@@ -257,135 +221,6 @@ fun ChatScreen(
         showPresetLibrary = false
         presetSheetIsNew = true
         presetSheetTarget = AgentPreset(id = "", name = "新预设", builtIn = false, icon = "custom")
-    }
-
-    LaunchedEffect(active?.id) {
-        stickToBottom = true
-        userDragging = false
-        pinToBottom()
-    }
-
-    // 生成结束时只对齐一次底部；平时的高度位移由同步锚点补偿处理，不再循环贴底。
-    LaunchedEffect(streaming == null, active?.id) {
-        if (streaming != null) return@LaunchedEffect
-        if (!stickToBottom || userDragging || listState.isScrollInProgress) return@LaunchedEffect
-        pinToBottom()
-    }
-
-    LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> userDragging = true
-                is DragInteraction.Stop, is DragInteraction.Cancel -> userDragging = false
-            }
-        }
-    }
-
-    // 惯性滑动结束时才判定是否继续贴底；滑动过程中绝不做自动滚动。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .drop(1) // 跳过初始值，避免刚进入会话就被判定成“用户滚过”
-            .collect { scrolling ->
-                if (!scrolling) {
-                    stickToBottom = !listState.canScrollForward
-                    // 惯性结束时若确实停在底部才对齐一次（覆盖“生成结束发生在惯性
-                    // 滑动期间”的情形）；停在历史中间绝不贴底。
-                    if (stickToBottom) pinToBottom()
-                }
-            }
-    }
-
-    // 跳变取证：连续两帧之间锚点索引/偏移突变就记一条日志（adb logcat -s SmathScroll）。
-    // 只记录不干预，用来区分“高度补偿/自动贴底/手势断档”哪一类造成的瞬移。
-    LaunchedEffect(listState) {
-        var prevIndex = -1
-        var prevOffset = 0
-        var prevNanos = 0L
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
-                val now = System.nanoTime()
-                val gapMs = if (prevNanos == 0L) 0L else (now - prevNanos) / 1_000_000
-                prevNanos = now
-                // 惯性期间两帧间隔过大＝主线程被占住（WebView 初始化/重渲等），
-                // fling 丢帧后下一帧落点极远，肉眼就是瞬移。单独记 JANK 便于对照。
-                if (listState.isScrollInProgress && gapMs > 80) {
-                    android.util.Log.d(
-                        "SmathScroll",
-                        "JANK gap=${gapMs}ms idx=$index off=$offset stick=$stickToBottom"
-                    )
-                }
-                if (prevIndex >= 0) {
-                    val indexJump = kotlin.math.abs(index - prevIndex) >= 2
-                    val offsetJump = index == prevIndex && kotlin.math.abs(offset - prevOffset) > 600
-                    if (indexJump || offsetJump) {
-                        android.util.Log.d(
-                            "SmathScroll",
-                            "JUMP idx $prevIndex->$index off $prevOffset->$offset " +
-                                "drag=$userDragging scrolling=${listState.isScrollInProgress} stick=$stickToBottom " +
-                                "items=" + listState.layoutInfo.visibleItemsInfo.joinToString(",") {
-                                    "${it.index}:${it.size}"
-                                }
-                        )
-                    }
-                }
-                prevIndex = index
-                prevOffset = offset
-            }
-    }
-
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            listOf(
-                active?.messages?.size ?: 0,
-                streaming?.content?.length ?: 0,
-                streaming?.reasoning?.length ?: 0,
-                heightRevision
-            )
-        }.collect {
-            if (!autoFollowAllowed()) return@collect
-            if (!settings.autoFollowStreaming && streaming != null) return@collect
-            withFrameNanos { }
-            // 抬手(DragInteraction.Stop)与惯性启动之间有一帧 isScrollInProgress=false
-            // 的空窗：旧代码在空窗里通过判定、挂起一帧后才贴底，正好把刚起跳的惯性
-            // 滑动拽回对话结尾——日志里 JUMP idx 1->3 off 8244->2770 scrolling=true
-            // 且 stick=true 就是这一次误贴底。挂起之后必须重新判定。
-            if (!autoFollowAllowed()) return@collect
-            // 非生成期只有真的停在底部才允许对齐；惯性刚结束停在历史中间时，
-            // stickToBottom 可能还是上一轮留下的 true，不能据此贴底。
-            if (streaming == null && listState.canScrollForward) return@collect
-            pinToBottom()
-        }
-    }
-
-    /**
-     * 高度管理唯一入口：写缓存 + 同步锚点补偿。
-     *
-     * LazyColumn 的滚动锚点是“顶边在视口顶边处/之上”的第一个条目。它的高度一旦变化
-     * （Markdown WebView 异步量高、字体落地、展开/收起），锚点以下的所有可见内容会被
-     * 整体推走——这就是惯性滑动经过条目开头时瞬移的根因。
-     * 这里在写入高度的同一主线程回调里用 dispatchRawDelta 把位移抵消掉（同帧生效，
-     * 不会闪一帧）。补偿对象＝锚点侧条目：顶边已到达/越过视口顶边，或就是第一个可见
-     * 条目（列表顶端情形）；从视口底边新进入、顶边还在视口内且非首可见的条目不补偿——
-     * 它长高只把尚未可见的内容往下推，补偿反而会造成反向跳变。
-     */
-    fun onMarkdownHeight(itemIndex: Int, key: String, value: Int) {
-        if (value <= 0) return
-        val old = markdownHeights[key] ?: 0
-        if (old == value) return
-        markdownHeights[key] = value
-        heightRevision++
-        val info = listState.layoutInfo
-        val item = info.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
-        val isAnchorSide = item.offset <= info.viewportStartOffset ||
-            item.index == info.visibleItemsInfo.firstOrNull()?.index
-        android.util.Log.d(
-            "SmathScroll",
-            "height idx=$itemIndex old=$old new=$value anchor=$isAnchorSide " +
-                "drag=$userDragging scrolling=${listState.isScrollInProgress} stick=$stickToBottom"
-        )
-        if (isAnchorSide) {
-            listState.dispatchRawDelta((value - old).toFloat())
-        }
     }
 
     Column(
@@ -402,7 +237,7 @@ fun ChatScreen(
             onMenu = onMenu,
             onNewChat = {
                 viewModel.newChat()
-                stickToBottom = true
+                scrollController.requestStick()
             },
             onPickModel = { showModelSheet = true },
             onOpenPresets = { showPresetLibrary = true },
@@ -422,110 +257,46 @@ fun ChatScreen(
             } else null
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                // 键盘弹出/收起会改变列表视口高度：贴底状态下重新对齐，
-                // 否则视口一变，用户看到的就是内容“跳”到上一轮开头。
-                .onSizeChanged { size ->
-                    val previous = viewportHeight[0]
-                    viewportHeight[0] = size.height
-                    if (previous != 0 && previous != size.height && stickToBottom && !userDragging) {
-                        scope.launch {
-                            withFrameNanos { }
-                            pinToBottom()
-                        }
-                    }
-                },
-            contentAlignment = Alignment.TopCenter
-        ) {
-            LazyColumn(
-                state = listState,
-                // 正向列表 + 同步锚点补偿（见 onMarkdownHeight）：条目高度变化在同一帧
-                // 被抵消，惯性滑动经过条目开头不再瞬移；reverseLayout 方案已验证无效并回退。
-                reverseLayout = false,
-                modifier = Modifier.widthIn(max = 880.dp).fillMaxWidth().fillMaxHeight(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
-            ) {
-                if (chatMessages.isEmpty() && liveStreaming == null) {
-                    item(key = "welcome") {
-                        V3Welcome(
-                            presets = settings.presets,
-                            selectedPreset = activePreset,
-                            onSelectPreset = viewModel::selectPreset,
-                            onOpenPresets = { showPresetLibrary = true },
-                            onAddPreset = ::openNewPreset,
-                            branchMode = branchModeOn,
-                            onToggleBranchMode = viewModel::setBranchMode
-                        )
-                    }
-                }
-                itemsIndexed(chatMessages, key = { _, message -> message.id }) { index, message ->
-                    if (message.isUser) {
-                        V3UserMessage(
-                            message = message,
-                            canEdit = message.id == lastUserId && streaming == null,
-                            onEdit = {
-                                editTarget = message.id
-                                editDraft = message.content
-                            },
-                            onImageClick = { previewImage = it }
-                        )
-                    } else {
-                        V3AssistantMessage(
-                            message = message,
-                            dark = dark,
-                            drawingCanvasSize = settings.drawingCanvasSize,
-                            thinkingExpanded = thinkingStates[message.id] == true,
-                            onToggleThinking = {
-                                thinkingStates[message.id] = !(thinkingStates[message.id] ?: false)
-                            },
-                            heights = markdownHeights,
-                            onSegmentHeight = { key, value -> onMarkdownHeight(index, key, value) },
-                            canRetry = message.id == lastMessageId && message.error != null && streaming == null,
-                            onRetry = {
-                                stickToBottom = true
-                                viewModel.retryLast()
-                            },
-                            canRegenerate = message.id == lastMessageId && streaming == null,
-                            onRegenerate = {
-                                stickToBottom = true
-                                viewModel.regenerateLast()
-                            }
-                        )
-                    }
-                }
-                if (liveStreaming != null) {
-                    item(key = "streaming") {
-                        V3StreamingMessage(
-                            streaming = liveStreaming,
-                            dark = dark,
-                            drawingCanvasSize = settings.drawingCanvasSize,
-                            thinkingExpanded = thinkingStates[V3_STREAMING_THINKING_KEY] == true,
-                            onToggleThinking = {
-                                thinkingStates[V3_STREAMING_THINKING_KEY] =
-                                    !(thinkingStates[V3_STREAMING_THINKING_KEY] ?: false)
-                            },
-                            heights = markdownHeights,
-                            onSegmentHeight = { key, value ->
-                                onMarkdownHeight(chatMessages.size, key, value)
-                            }
-                        )
-                    }
-                }
-                item(key = "disclaimer") {
-                    Text(
-                        text = "内容由 AI 生成，请仔细甄别",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        textAlign = TextAlign.Center
+        ChatScrollPane(
+            activeId = active?.id,
+            messages = chatMessages,
+            streaming = streaming,
+            dark = dark,
+            drawingCanvasSize = settings.drawingCanvasSize,
+            autoFollowStreaming = settings.autoFollowStreaming,
+            thinkingStates = thinkingStates,
+            heights = markdownHeights,
+            heightRevision = heightRevision,
+            onHeightRevision = { heightRevision++ },
+            controller = scrollController,
+            onEditMessage = { message ->
+                editTarget = message.id
+                editDraft = message.content
+            },
+            onImageClick = { previewImage = it },
+            onRetry = {
+                scrollController.requestStick()
+                viewModel.retryLast()
+            },
+            onRegenerate = {
+                scrollController.requestStick()
+                viewModel.regenerateLast()
+            },
+            welcome = if (chatMessages.isEmpty() && liveStreaming == null) {
+                {
+                    V3Welcome(
+                        presets = settings.presets,
+                        selectedPreset = activePreset,
+                        onSelectPreset = viewModel::selectPreset,
+                        onOpenPresets = { showPresetLibrary = true },
+                        onAddPreset = ::openNewPreset,
+                        branchMode = branchModeOn,
+                        onToggleBranchMode = viewModel::setBranchMode
                     )
                 }
-            }
-        }
+            } else null,
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        )
 
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 880.dp).fillMaxWidth()) {
@@ -559,14 +330,13 @@ fun ChatScreen(
                     webSearch = settings.webSearchByDefault,
                     onToggleSearch = viewModel::setWebSearch,
                     canViewAnswer = lastAnswerIndex >= 0,
-                    onViewAnswer = { jumpToMessage(lastAnswerIndex) },
+                    onViewAnswer = { scrollController.jumpToMessage(lastAnswerIndex) },
                     canJump = canJump,
                     onOpenJump = { showJumpSheet = true },
-                    canJumpBottom = canScrollForward,
+                    canJumpBottom = scrollController.canScrollForward,
                     onJumpBottom = {
-                        stickToBottom = true
-                        userDragging = false
-                        scope.launch { pinToBottom() }
+                        scrollController.requestStick()
+                        scrollController.pinToBottom(scope)
                     },
                     generating = streaming != null,
                     stats = stats,
@@ -580,8 +350,7 @@ fun ChatScreen(
                             draftImages = emptyList()
                             draftContexts = emptyList()
                             keyboard?.hide()
-                            stickToBottom = true
-                            userDragging = false
+                            scrollController.requestStick()
                         }
                     },
                     onStop = viewModel::stopGenerating
@@ -622,7 +391,7 @@ fun ChatScreen(
                     if (id != V3_PENDING_NODE_ID) {
                         viewModel.jumpToBranchNode(id)
                         showBranchGraph = false
-                        stickToBottom = true
+                        scrollController.requestStick()
                     }
                 },
                 onTidy = viewModel::tidyBranchLayout
@@ -654,7 +423,7 @@ fun ChatScreen(
             onDismiss = { showJumpSheet = false },
             onJump = { index ->
                 showJumpSheet = false
-                jumpToMessage(index)
+                scrollController.jumpToMessage(index)
             }
         )
     }
@@ -671,7 +440,7 @@ fun ChatScreen(
             onDismiss = { editTarget = null },
             onConfirm = { text ->
                 editTarget = null
-                stickToBottom = true
+                scrollController.requestStick()
                 viewModel.editUserMessage(targetId, text)
             }
         )
