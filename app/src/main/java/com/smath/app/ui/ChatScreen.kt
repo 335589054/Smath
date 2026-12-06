@@ -300,8 +300,20 @@ fun ChatScreen(
     LaunchedEffect(listState) {
         var prevIndex = -1
         var prevOffset = 0
+        var prevNanos = 0L
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
+                val now = System.nanoTime()
+                val gapMs = if (prevNanos == 0L) 0L else (now - prevNanos) / 1_000_000
+                prevNanos = now
+                // 惯性期间两帧间隔过大＝主线程被占住（WebView 初始化/重渲等），
+                // fling 丢帧后下一帧落点极远，肉眼就是瞬移。单独记 JANK 便于对照。
+                if (listState.isScrollInProgress && gapMs > 80) {
+                    android.util.Log.d(
+                        "SmathScroll",
+                        "JANK gap=${gapMs}ms idx=$index off=$offset stick=$stickToBottom"
+                    )
+                }
                 if (prevIndex >= 0) {
                     val indexJump = kotlin.math.abs(index - prevIndex) >= 2
                     val offsetJump = index == prevIndex && kotlin.math.abs(offset - prevOffset) > 600

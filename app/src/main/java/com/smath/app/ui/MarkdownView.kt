@@ -76,23 +76,29 @@ fun MarkdownView(
             .fillMaxWidth()
             .height(max(20f, heightPx + 2f).dp),
         factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = true
-                settings.allowContentAccess = false
-                settings.allowFileAccessFromFileURLs = false
-                settings.allowUniversalAccessFromFileURLs = false
-                settings.loadsImagesAutomatically = true
-                settings.blockNetworkImage = true
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.textZoom = ((resources.displayMetrics.scaledDensity /
-                    resources.displayMetrics.density) * 100).roundToInt()
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                isNestedScrollingEnabled = false
+            // 惯性滑动经过条目开头时，旧实现现场 new WebView + loadUrl + KaTeX 重渲，
+            // 主线程被占住几百毫秒，fling 丢帧后下一帧落点极远＝肉眼瞬移。
+            // 现在优先复用池里已加载好 markdown.html 的暖 WebView。
+            val pooled = MarkdownWebViewPool.acquire()
+            (pooled ?: WebView(ctx)).apply {
+                if (pooled == null) {
+                    setBackgroundColor(Color.TRANSPARENT)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
+                    settings.allowContentAccess = false
+                    settings.allowFileAccessFromFileURLs = false
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.loadsImagesAutomatically = true
+                    settings.blockNetworkImage = true
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.textZoom = ((resources.displayMetrics.scaledDensity /
+                        resources.displayMetrics.density) * 100).roundToInt()
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    isNestedScrollingEnabled = false
+                }
                 setOnTouchListener { view, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN ->
@@ -129,7 +135,17 @@ fun MarkdownView(
                         return !url.startsWith("file:///android_asset/")
                     }
                 }
-                loadUrl("file:///android_asset/markdown.html")
+                if (pooled != null) {
+                    // 暖池视图页面已加载完成：立即渲染当前内容，不等 onPageFinished。
+                    ready = true
+                    val md = gson.toJson(markdown)
+                    val sizeScript = fontSizeSp?.let {
+                        "var c=document.getElementById('content'); if(c){c.style.fontSize='${it}px';}"
+                    }.orEmpty()
+                    evaluateJavascript("$sizeScript window.renderMarkdown($md, $dark);", null)
+                } else {
+                    loadUrl("file:///android_asset/markdown.html")
+                }
                 webViewRef[0] = this
             }
         },
@@ -156,10 +172,29 @@ fun MarkdownView(
             webViewRef[0] = null
             view?.let {
                 it.removeJavascriptInterface("SmathBridge")
-                it.stopLoading()
-                it.loadUrl("about:blank")
-                it.destroy()
+                if (ready) {
+                    // 暖视图回池复用，不 destroy：回收/重进不再触发 WebView 初始化卡顿。
+                    MarkdownWebViewPool.release(it)
+                } else {
+                    it.stopLoading()
+                    it.loadUrl("about:blank")
+                    it.destroy()
+                }
             }
+        }
+    }
+}
+
+/** 暖 WebView 池：页面已加载 markdown.html，复用时只需 evaluateJavascript 重渲。 */
+private object MarkdownWebViewPool {
+    private const val MAX = 8
+    private val pool = ArrayDeque<WebView>()
+
+    fun acquire(): WebView? = synchronized(pool) { pool.removeFirstOrNull() }
+
+    fun release(view: WebView) {
+        synchronized(pool) {
+            if (pool.size < MAX) pool.addLast(view) else view.destroy()
         }
     }
 }

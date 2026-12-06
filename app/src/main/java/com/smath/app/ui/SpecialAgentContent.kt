@@ -95,19 +95,20 @@ fun SpecialAgentContent(
 ) {
     // 把渲染高度缓存下来：LazyColumn 回收条目后重新组合时直接用已知高度，
     // 避免 WebView 先以 20dp 出现再长高导致的滚动跳变。
-    // 缓存键带上内容长度：内容变了（编辑、重新生成、流式增长）就不能复用旧高度，
-    // 否则“短内容的高度”会被套到“长内容”上，条目一进场就往上窜。
+    // 键只按“消息+段”区分，不带内容长度：带长度时流式每个 token/落库/编辑都会缓存
+    //  miss，WebView 盒子塌回 20dp，条目骤然缩短会把 LazyColumn 的滚动位置夹到边界
+    // （真机日志里“无 pin/height 日志却落到底部夹断点”的瞬移）。宁可先沿用上一次
+    // 高度、再由同帧锚点补偿修正，也绝不塌缩。
     fun cached(key: String, text: String): Int {
         if (heights == null || heightKey == null) return 0
-        return heights[heightKey + "#" + key + "@" + text.length] ?: 0
+        return heights[heightKey + "#" + key] ?: 0
     }
 
     fun record(key: String, text: String): (Int) -> Unit {
         if (heightKey == null) return {}
-        // 流式期间也记录：键含内容长度，不会串高度；最终消息与流式条目共用同一
-        // messageId，继承最后一次流式高度，避免“流式条目撤下→最终条目从 20dp 重新
-        // 长高”在生成结束那一刻造成的整页跳变。
-        val full = heightKey + "#" + key + "@" + text.length
+        // 流式期间也记录：最终消息与流式条目共用同一 messageId，继承最后一次流式
+        // 高度，避免“流式条目撤下→最终条目从 20dp 重新长高”在生成结束那一刻的跳变。
+        val full = heightKey + "#" + key
         return { value: Int ->
             heights?.set(full, value)
             onSegmentHeight?.invoke(full, value)
