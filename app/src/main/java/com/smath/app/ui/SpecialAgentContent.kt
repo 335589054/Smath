@@ -104,8 +104,9 @@ fun SpecialAgentContent(
 
     fun record(key: String, text: String): (Int) -> Unit {
         if (heightKey == null) return {}
-        // 流式期间高度一直在变，写进去只会污染缓存；等最终消息渲染时再记。
-        if (streaming) return {}
+        // 流式期间也记录：键含内容长度，不会串高度；最终消息与流式条目共用同一
+        // messageId，继承最后一次流式高度，避免“流式条目撤下→最终条目从 20dp 重新
+        // 长高”在生成结束那一刻造成的整页跳变。
         val full = heightKey + "#" + key + "@" + text.length
         return { value: Int ->
             heights?.set(full, value)
