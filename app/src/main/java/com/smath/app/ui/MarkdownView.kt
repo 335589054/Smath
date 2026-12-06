@@ -94,8 +94,14 @@ fun MarkdownView(
                 overScrollMode = View.OVER_SCROLL_NEVER
                 isNestedScrollingEnabled = false
                 setOnTouchListener { view, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN ->
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                        // 公式横向滚动手势的锁必须在抬手/取消时立刻解除；只靠 JS 的
+                        // touchend 在部分机型上会漏（手势被上层抢走时只发 cancel），
+                        // 锁残留会让后续整段手势不被列表拦截，表现为滑动突然失效/跳变。
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                     false
                 }

@@ -214,6 +214,10 @@ fun ChatScreen(
 
     /** 贴底 = 把最后一个条目（免责声明）的底边对齐视口底边。 */
     suspend fun pinToBottom() {
+        android.util.Log.d(
+            "SmathScroll",
+            "pin bottom=$bottomItemIndex stick=$stickToBottom drag=$userDragging scrolling=${listState.isScrollInProgress}"
+        )
         listState.scrollToItem(bottomItemIndex, Int.MAX_VALUE)
     }
     val lastUserId = chatMessages.lastOrNull { it.isUser }?.id
@@ -286,6 +290,32 @@ fun ChatScreen(
             }
     }
 
+    // 跳变取证：连续两帧之间锚点索引/偏移突变就记一条日志（adb logcat -s SmathScroll）。
+    // 只记录不干预，用来区分“高度补偿/自动贴底/手势断档”哪一类造成的瞬移。
+    LaunchedEffect(listState) {
+        var prevIndex = -1
+        var prevOffset = 0
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                if (prevIndex >= 0) {
+                    val indexJump = kotlin.math.abs(index - prevIndex) >= 2
+                    val offsetJump = index == prevIndex && kotlin.math.abs(offset - prevOffset) > 600
+                    if (indexJump || offsetJump) {
+                        android.util.Log.d(
+                            "SmathScroll",
+                            "JUMP idx $prevIndex->$index off $prevOffset->$offset " +
+                                "drag=$userDragging scrolling=${listState.isScrollInProgress} stick=$stickToBottom " +
+                                "items=" + listState.layoutInfo.visibleItemsInfo.joinToString(",") {
+                                    "${it.index}:${it.size}"
+                                }
+                        )
+                    }
+                }
+                prevIndex = index
+                prevOffset = offset
+            }
+    }
+
     LaunchedEffect(listState) {
         snapshotFlow {
             listOf(
@@ -323,6 +353,11 @@ fun ChatScreen(
         val item = info.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
         val isAnchorSide = item.offset <= info.viewportStartOffset ||
             item.index == info.visibleItemsInfo.firstOrNull()?.index
+        android.util.Log.d(
+            "SmathScroll",
+            "height idx=$itemIndex old=$old new=$value anchor=$isAnchorSide " +
+                "drag=$userDragging scrolling=${listState.isScrollInProgress} stick=$stickToBottom"
+        )
         if (isAnchorSide) {
             listState.dispatchRawDelta((value - old).toFloat())
         }

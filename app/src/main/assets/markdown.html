@@ -38,6 +38,9 @@
             overflow-wrap: anywhere;
             -webkit-text-size-adjust: 100%;
             text-size-adjust: 100%;
+            /* 宿主已按内容高度给定 WebView 尺寸，页面自身绝不允许纵向滚动，
+               否则 WebView 会抢走纵向手势，列表滑动在条目边界处断档/跳变。 */
+            overflow: hidden;
         }
         body { padding: 1px 0 2px; }
         #content > :first-child { margin-top: 0 !important; }
