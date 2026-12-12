@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -69,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -112,6 +114,7 @@ import com.smath.app.screenshot.ScreenshotOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -814,6 +817,56 @@ fun SettingsScreen(
                                 selected = settings.darkMode == "dark",
                                 onClick = { viewModel.setDarkMode("dark") }
                             )
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(14.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.FormatSize,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "字体大小",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${(settings.chatFontScale * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            "调节对话中提问与回答的正文大小，标题、公式与代码一起缩放。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("A", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Slider(
+                                value = settings.chatFontScale,
+                                onValueChange = viewModel::setChatFontScale,
+                                valueRange = 0.8f..1.6f,
+                                steps = 7,
+                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                            )
+                            Text("A", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            "预览：设 f(x) = x²，则导数 f′(x) = 2x。",
+                            fontSize = (16f * settings.chatFontScale).sp,
+                            lineHeight = (25f * settings.chatFontScale).sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (settings.chatFontScale != 1f) {
+                            TextButton(onClick = { viewModel.setChatFontScale(1f) }) {
+                                Text("恢复标准大小")
+                            }
                         }
                         Spacer(Modifier.height(18.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

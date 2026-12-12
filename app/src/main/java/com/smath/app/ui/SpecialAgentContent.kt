@@ -91,7 +91,9 @@ fun SpecialAgentContent(
     heights: MutableMap<String, Int>? = null,
     onSegmentHeight: ((String, Int) -> Unit)? = null,
     /** 正文文字字号（sp）；思考内容用小字传入。 */
-    bodyFontSizeSp: Float? = null
+    bodyFontSizeSp: Float? = null,
+    /** 字号缩放倍率（1 为标准），透传给每个 Markdown 段。 */
+    fontScale: Float = 1f
 ) {
     // 把渲染高度缓存下来：LazyColumn 回收条目后重新组合时直接用已知高度，
     // 避免 WebView 先以 20dp 出现再长高导致的滚动跳变。
@@ -121,7 +123,7 @@ fun SpecialAgentContent(
     // 绘图/计算器的开关只决定是否向模型注入协议提示词；
     // 解析本身始终开启，否则关闭开关后历史会话里的图表会突然消失。
     if (markdown.isBlank()) {
-        MarkdownView(markdown = markdown, dark = dark, modifier = modifier, fontSizeSp = bodyFontSizeSp)
+        MarkdownView(markdown = markdown, dark = dark, modifier = modifier, fontSizeSp = bodyFontSizeSp, fontScale = fontScale)
         return
     }
     val matches = specialBlockRegex.findAll(markdown).toList()
@@ -132,7 +134,8 @@ fun SpecialAgentContent(
             modifier = modifier,
             cachedHeightPx = cached("body", markdown),
             onHeightMeasured = record("body", markdown),
-            fontSizeSp = bodyFontSizeSp
+            fontSizeSp = bodyFontSizeSp,
+            fontScale = fontScale
         )
         return
     }
@@ -154,7 +157,8 @@ fun SpecialAgentContent(
                         Modifier.fillMaxWidth(),
                         cachedHeightPx = cached(key, plain),
                         onHeightMeasured = record(key, plain),
-                        fontSizeSp = bodyFontSizeSp
+                        fontSizeSp = bodyFontSizeSp,
+                        fontScale = fontScale
                     )
                 }
             }
@@ -200,7 +204,8 @@ fun SpecialAgentContent(
                     Modifier.fillMaxWidth(),
                     cachedHeightPx = cached(key, tail),
                     onHeightMeasured = record(key, tail),
-                    fontSizeSp = bodyFontSizeSp
+                    fontSizeSp = bodyFontSizeSp,
+                    fontScale = fontScale
                 )
             }
         }

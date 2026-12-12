@@ -160,6 +160,8 @@ data class AppSettings(
     val updateSource: String = "gh-proxy.com",
     /** 发送图片前压缩（缩小边长并降低质量），可显著减少 token 消耗。 */
     val imageCompressionEnabled: Boolean = true,
+    /** 对话正文字号缩放（0.8–1.6，1 为标准）：提问、回答与思考内容一起缩放。 */
+    val chatFontScale: Float = 1f,
     /** lean 编译 Agent：调用局域网里的 lean_server.py 真正编译 Lean 4 代码。 */
     val leanAgentEnabled: Boolean = false,
     val leanServerUrl: String = "",

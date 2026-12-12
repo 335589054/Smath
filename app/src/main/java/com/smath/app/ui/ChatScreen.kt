@@ -263,6 +263,7 @@ fun ChatScreen(
             streaming = streaming,
             dark = dark,
             drawingCanvasSize = settings.drawingCanvasSize,
+            fontScale = settings.chatFontScale,
             autoFollowStreaming = settings.autoFollowStreaming,
             thinkingStates = thinkingStates,
             heights = markdownHeights,

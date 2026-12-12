@@ -33,6 +33,8 @@ device-*.png
 
 # Promo video deliverables (large binaries, distributed outside the repo)
 dist/*.mp4
+# Release APKs are attached to GitHub Releases, not committed; checksums live in dist/SHA256SUMS.txt
+dist/*.apk
 dist/*.png
 dist/SHA256SUMS-promo.txt
 

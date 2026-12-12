@@ -39,10 +39,17 @@ fun MarkdownView(
     dark: Boolean,
     modifier: Modifier = Modifier,
     fontSizeSp: Float? = null,
+    /** 字号缩放倍率（1 为标准）：作用在 textZoom 上，标题/代码/KaTeX 公式随正文一起缩放。 */
+    fontScale: Float = 1f,
     cachedHeightPx: Int = 0,
     onHeightMeasured: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    // 系统字体缩放 × 应用内字号缩放。暖池复用的视图也要刷成当前倍率，
+    // 否则旧视图带着上一次的缩放回来，同屏消息字号不一致。
+    fun zoomOf(view: WebView): Int =
+        ((view.resources.displayMetrics.scaledDensity /
+            view.resources.displayMetrics.density) * 100 * fontScale).roundToInt()
     // 首帧就用已知高度，避免 LazyColumn 里条目被回收后重新量高导致的滚动跳变。
     var heightPx by remember { mutableIntStateOf(cachedHeightPx) }
     var ready by remember { mutableStateOf(false) }
@@ -88,13 +95,12 @@ fun MarkdownView(
                     settings.loadsImagesAutomatically = true
                     settings.blockNetworkImage = true
                     settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.textZoom = ((resources.displayMetrics.scaledDensity /
-                        resources.displayMetrics.density) * 100).roundToInt()
                     isVerticalScrollBarEnabled = false
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                     isNestedScrollingEnabled = false
                 }
+                settings.textZoom = zoomOf(this)
                 setOnTouchListener { v, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN ->
@@ -150,10 +156,13 @@ fun MarkdownView(
         }
     )
 
-    LaunchedEffect(markdown, dark, ready, fontSizeSp) {
+    LaunchedEffect(markdown, dark, ready, fontSizeSp, fontScale) {
         if (!ready) return@LaunchedEffect
         val view = webViewRef[0] ?: return@LaunchedEffect
         delay(24)
+        // 倍率变化时先刷 textZoom 再重渲：页面里的 ResizeObserver 会把新高度报回来，
+        // 滚动模块按旧值→新值做锚点补偿，不会瞬移。
+        view.settings.textZoom = zoomOf(view)
         val md = gson.toJson(markdown)
         val sizeScript = fontSizeSp?.let {
             "var c=document.getElementById('content'); if(c){c.style.fontSize='${it}px';}"

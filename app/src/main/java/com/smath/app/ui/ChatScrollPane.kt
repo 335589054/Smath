@@ -88,6 +88,7 @@ fun ChatScrollPane(
     streaming: StreamingMessage?,
     dark: Boolean,
     drawingCanvasSize: Int,
+    fontScale: Float = 1f,
     autoFollowStreaming: Boolean,
     thinkingStates: MutableMap<String, Boolean>,
     heights: MutableMap<String, Int>,
@@ -276,7 +277,8 @@ fun ChatScrollPane(
                         message = message,
                         canEdit = message.id == lastUserId && streaming == null,
                         onEdit = { onEditMessage(message) },
-                        onImageClick = onImageClick
+                        onImageClick = onImageClick,
+                        fontScale = fontScale
                     )
                 } else {
                     V3AssistantMessage(
@@ -292,7 +294,8 @@ fun ChatScrollPane(
                         canRetry = message.id == lastMessageId && message.error != null && streaming == null,
                         onRetry = onRetry,
                         canRegenerate = message.id == lastMessageId && streaming == null,
-                        onRegenerate = onRegenerate
+                        onRegenerate = onRegenerate,
+                        fontScale = fontScale
                     )
                 }
             }
@@ -308,7 +311,8 @@ fun ChatScrollPane(
                                 !(thinkingStates[V3_STREAMING_THINKING_KEY] ?: false)
                         },
                         heights = heights,
-                        onSegmentHeight = { key, value -> onMarkdownHeight(messages.size, key, value) }
+                        onSegmentHeight = { key, value -> onMarkdownHeight(messages.size, key, value) },
+                        fontScale = fontScale
                     )
                 }
             }

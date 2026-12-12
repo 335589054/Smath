@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.util.UUID
 
 /** 一次工具调用在界面上的展示信息（参考 DeepSeek Harness 的工具调用条目）。 */
@@ -777,6 +778,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoFollowStreaming(enabled: Boolean) {
         updateData { it.copy(settings = it.settings.copy(autoFollowStreaming = enabled)) }
+    }
+
+    /** 对话字体大小：只接受 0.8–1.6，吸附到 0.05 档位，避免滑杆浮点噪声写进存档。 */
+    fun setChatFontScale(scale: Float) {
+        val safe = (scale.coerceIn(0.8f, 1.6f) * 20).roundToInt() / 20f
+        updateData { it.copy(settings = it.settings.copy(chatFontScale = safe)) }
     }
 
     /** lean 编译 Agent 只有在服务地址与 Key 都填好后才允许开启。 */

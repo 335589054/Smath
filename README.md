@@ -2,7 +2,7 @@
 
 Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，界面参考 DeepSeek 消费端 App，只做文字对话与图片输入，把「讲题」这件事做得尽量完整：学段与风格预设、Markdown 与公式渲染、网页搜索、会话文件夹、以及本地工具调用。
 
-最新版本 **3.0.9**：修复暖 WebView 池复用后 JS 桥失效导致高度永不上报（页面大面积空白/结尾截断），以及高度缓存先写后通知导致同帧锚点补偿从未生效（跳变根因之一）。3.0.8 的聊天滚动模块重写（`ChatScrollPane.kt`）与其余各版功能保持不变。
+最新版本 **3.1.0**：设置页新增「字体大小」，80%–160% 一个倍率同时缩放提问、回答、思考过程与正文里的标题、代码、KaTeX 公式（走 `WebSettings.textZoom`，公式不会与正文错层）；暖池复用视图会刷新倍率，调字号时靠同帧锚点补偿避免瞬移。3.0.9 的常驻 JS 桥与 `ChatScrollPane` 滚动实现保持不变。
 
 ## 功能
 
@@ -20,16 +20,16 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 - **联网搜索**：默认使用 DeepSeek 官方 `/v1/tools/search`，可单独配置 Key，结果作为上下文注入并附带引用。
 - **图片**：拍照或相册选图后直接进入编辑页，默认全选（不裁剪）；工具栏可切到画笔，红/白/蓝/黑四色、粗细可调、可撤销（白色适合涂掉不需要的题目）。也可附加历史对话片段作为上下文。
 - **会话管理**：文件夹（手动整理 / AI 整理 / 按日期分组）、置顶、重命名、Markdown 与 ZIP 批量导出。
-- **其他**：平板截屏悬浮按钮（打开开关即请求一次录屏授权，之后点悬浮球直接截图并进入裁剪）、检查更新（对比 GitHub 最新 tag，可走 gh-proxy 镜像或官方源）、错误码解释（把模型接口返回的错误用人话写在对话流里）、自动跟随输出开关。
+- **其他**：对话字号（80%–160%，正文、思考、标题、代码与公式等比缩放，带实时预览与一键复位）、平板截屏悬浮按钮（打开开关即请求一次录屏授权，之后点悬浮球直接截图并进入裁剪）、检查更新（对比 GitHub 最新 tag，可走 gh-proxy 镜像或官方源）、错误码解释（把模型接口返回的错误用人话写在对话流里）、自动跟随输出开关。
 - **后台生成与用量**：回答生成在前台服务里跑，切后台、锁屏都不会断（通知栏显示「正在回答」）；对话页输入框下方状态栏显示轮数、工具步数、tok/s、总 token、缓存命中率与上下文占用，设置页按服务商 / 模型累计 token（单位 M），可一键清空（有二次确认）。图片可选用压缩模式（长边 1024）节省 token。
 
 ## 安装
 
 从 [Releases](https://github.com/335589054/Smath/releases) 下载 APK 安装即可，minSdk 26（Android 8.0），targetSdk 35。
 
-当前源码版本 **3.0.9**（versionCode 29）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
+当前源码版本 **3.1.0**（versionCode 30）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
 
-`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md` 与 `docs/release-notes-3.0.9.md`。
+`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md`、`docs/release-notes-3.0.9.md` 与 `docs/release-notes-3.1.0.md`。
 
 ## 配置
 

@@ -347,7 +347,8 @@ internal fun V3UserMessage(
     message: ChatMessage,
     canEdit: Boolean,
     onEdit: () -> Unit,
-    onImageClick: (String) -> Unit
+    onImageClick: (String) -> Unit,
+    fontScale: Float = 1f
 ) {
     val context = LocalContext.current
     Column(
@@ -401,7 +402,12 @@ internal fun V3UserMessage(
                     SelectionContainer {
                         Text(
                             text = message.content,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyLarge.let {
+                                it.copy(
+                                    fontSize = it.fontSize * fontScale,
+                                    lineHeight = it.lineHeight * fontScale
+                                )
+                            },
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp)
                         )
@@ -440,7 +446,8 @@ internal fun V3AssistantMessage(
     canRetry: Boolean,
     onRetry: () -> Unit,
     canRegenerate: Boolean,
-    onRegenerate: () -> Unit
+    onRegenerate: () -> Unit,
+    fontScale: Float = 1f
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
@@ -457,7 +464,8 @@ internal fun V3AssistantMessage(
                 drawingCanvasSize = drawingCanvasSize,
                 heightKey = message.id + ":reasoning",
                 heights = heights,
-                onSegmentHeight = onSegmentHeight
+                onSegmentHeight = onSegmentHeight,
+                fontScale = fontScale
             )
         }
         if (message.toolTrace.isNotEmpty()) {
@@ -483,7 +491,8 @@ internal fun V3AssistantMessage(
                 modifier = Modifier.fillMaxWidth(),
                 heightKey = message.id,
                 heights = heights,
-                onSegmentHeight = onSegmentHeight
+                onSegmentHeight = onSegmentHeight,
+                fontScale = fontScale
             )
         }
         if (message.citations.isNotEmpty()) {
@@ -526,7 +535,8 @@ internal fun V3StreamingMessage(
     thinkingExpanded: Boolean,
     onToggleThinking: () -> Unit,
     heights: MutableMap<String, Int>,
-    onSegmentHeight: (String, Int) -> Unit
+    onSegmentHeight: (String, Int) -> Unit,
+    fontScale: Float = 1f
 ) {
     Column(Modifier.fillMaxWidth()) {
         V3AssistantHeader(streaming.phase, active = true)
@@ -542,7 +552,8 @@ internal fun V3StreamingMessage(
                 drawingCanvasSize = drawingCanvasSize,
                 heightKey = streaming.messageId + ":reasoning",
                 heights = heights,
-                onSegmentHeight = onSegmentHeight
+                onSegmentHeight = onSegmentHeight,
+                fontScale = fontScale
             )
         }
         if (streaming.toolEvents.isNotEmpty()) {
@@ -568,7 +579,8 @@ internal fun V3StreamingMessage(
                 modifier = Modifier.fillMaxWidth(),
                 heightKey = streaming.messageId,
                 heights = heights,
-                onSegmentHeight = onSegmentHeight
+                onSegmentHeight = onSegmentHeight,
+                fontScale = fontScale
             )
         }
         Row(
@@ -635,7 +647,8 @@ private fun V3ReasoningBlock(
     drawingCanvasSize: Int,
     heightKey: String? = null,
     heights: MutableMap<String, Int>? = null,
-    onSegmentHeight: ((String, Int) -> Unit)? = null
+    onSegmentHeight: ((String, Int) -> Unit)? = null,
+    fontScale: Float = 1f
 ) {
     var nowMs by remember(startedAt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(active, startedAt) {
@@ -732,7 +745,8 @@ private fun V3ReasoningBlock(
                 bodyFontSizeSp = MaterialTheme.typography.bodySmall.fontSize.value,
                 heightKey = heightKey,
                 heights = heights,
-                onSegmentHeight = onSegmentHeight
+                onSegmentHeight = onSegmentHeight,
+                fontScale = fontScale
             )
         }
     }
