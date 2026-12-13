@@ -1,6 +1,7 @@
 package com.smath.app.ui
 
 import com.smath.app.agent.LeanClient
+import com.smath.app.agent.SandboxFiles
 import com.smath.app.agent.ToolRunner
 import com.smath.app.api.ChatApi
 import com.smath.app.data.AppSettings
@@ -30,7 +31,7 @@ internal fun ToolEvent.toRecord(): ToolCallRecord = ToolCallRecord(
         ToolRunner.KIND_PAINT -> "smath_draw"
         ToolRunner.KIND_LINALG -> "smath_linear_algebra"
         ToolRunner.KIND_LEAN -> "smath_lean_check"
-        else -> label
+        else -> if (kind.startsWith("smath_fs_")) kind else label
     },
     arguments = arguments,
     label = label,
@@ -115,9 +116,13 @@ internal class NativeChatEngine(private val api: ChatApi) {
             drawingEnabled = settings.drawingAgentEnabled,
             calculatorEnabled = settings.calculatorAgentEnabled,
             linearAlgebraEnabled = settings.linearAlgebraAgentEnabled,
-            leanEnabled = settings.leanAgentEnabled
+            leanEnabled = settings.leanAgentEnabled,
+            fileEnabled = settings.fileAgentEnabled
         )
         val leanConfig = LeanClient.LeanConfig(settings.leanServerUrl, settings.leanApiKey)
+        val sandboxRoot = if (settings.fileAgentEnabled) {
+            SandboxFiles.resolveRoot(settings.sandboxPath)
+        } else null
 
         while (true) {
             requests += 1
@@ -207,7 +212,8 @@ internal class NativeChatEngine(private val api: ChatApi) {
                     val execution = ToolRunner.executeNative(
                         call = call,
                         drawingCanvasSize = settings.drawingCanvasSize,
-                        lean = leanConfig
+                        lean = leanConfig,
+                        sandboxRoot = sandboxRoot
                     )
                     val completed = ToolEvent(
                         kind = execution.kind,

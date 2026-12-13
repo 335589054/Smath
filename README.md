@@ -2,17 +2,18 @@
 
 Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，界面参考 DeepSeek 消费端 App，只做文字对话与图片输入，把「讲题」这件事做得尽量完整：学段与风格预设、Markdown 与公式渲染、网页搜索、会话文件夹、以及本地工具调用。
 
-最新版本 **3.1.0**：设置页新增「字体大小」，80%–160% 一个倍率同时缩放提问、回答、思考过程与正文里的标题、代码、KaTeX 公式（走 `WebSettings.textZoom`，公式不会与正文错层）；暖池复用视图会刷新倍率，调字号时靠同帧锚点补偿避免瞬移。3.0.9 的常驻 JS 桥与 `ChatScrollPane` 滚动实现保持不变。
+最新版本 **3.2.0**：在「设置 → 特殊 Agent」新增**文件 Agent**，开启并授予文件访问权限后，模型可通过 `smath_fs_list` / `smath_fs_read` / `smath_fs_write` / `smath_fs_edit` 在默认沙盒（`Documents/Smath`）或用户手动/选择器指定的本机文件夹内主动列出、读取、写入与修改文本文件，并支持直接打开沙盒文件夹；沙盒外路径会被严格拦截。保留 3.1.0 的对话字号缩放（80%–160%，走 `WebSettings.textZoom`）及 3.0.9 常驻 JS 桥与 `ChatScrollPane` 滚动实现。
 
 ## 功能
 
 - **复杂分支对话**：新建会话时可开启。一轮问答＝一个节点，`@` 位置变成分支图标，点开是「对话拓扑」：长按看详情、拖动摆位、单击多选；选 1 个从该节点新建分支，选 2 个以上合并上游上下文（拓扑关系一并交给模型）。删除节点会连带下游并先确认，「跳转」只跳当前分支。
 - **对话与渲染**：流式输出、思考过程（默认折叠，折叠时显示最后一行，右上角「展开 / 收起」小区域点击展开，整行不响应点击，滑动时不会误触）、Markdown、KaTeX 公式（超宽公式可横向拖动，拖动时不会误触发页面滚动）、代码块、表格、引用；长回答自动续写，避免被长度上限截断；计时口径是整个输出过程的总耗时。
-- **多步工具调用**：主对话使用 OpenAI 兼容的原生 `tool_calls` / `role=tool` 协议，应用本地执行 `smath_calculate`、`smath_draw`、`smath_linear_algebra`、`smath_lean_check` 并把真实结果回传，模型据此继续作答；工具往返不设固定 8 轮上限。工具卡片可展开参数、结果与 Lean 文档；旧会话中的文本工具块仍可渲染，但不会自动重复执行。状态栏显示轮数、工具步数、tok/s、总 token、缓存与上下文占用。
+- **多步工具调用**：主对话使用 OpenAI 兼容的原生 `tool_calls` / `role=tool` 协议，应用本地执行 `smath_calculate`、`smath_draw`、`smath_linear_algebra`、`smath_lean_check` 及文件 Agent 工具（`smath_fs_list`、`smath_fs_read`、`smath_fs_write`、`smath_fs_edit`）并把真实结果回传，模型据此继续作答；工具往返不设固定 8 轮上限。工具卡片可展开参数、结果与 Lean 文档；旧会话中的文本工具块仍可渲染，但不会自动重复执行。状态栏显示轮数、工具步数、tok/s、总 token、缓存与上下文占用。
   - 计算器：复数、常见数值函数。
   - 绘图 Agent：函数图像、参数方程（`param("x(t)","y(t)",t0,t1,采样数)`，精度可调，画不准的曲线会被拒绝）、直线、点、文字标注，无限画布，支持双指缩放与拖动，可编辑重绘。绘制成功后模型会把同一段绘图命令用 `[$$paint_start$$]`/`[$$paint_end$$]` 写进回答正文，回答里直接显示这张图，而不是只有一句“已绘制”。
   - 线性代数计算器：`det / rank / inv / rref / transpose / trace / charpoly / solve / mul / factor / expand / simplify / subst`，结果用 LaTeX 显示。设置页提供「查看工具示例效果」。
   - lean 编译 Agent：通过原生 `smath_lean_check` 工具把 Lean 4 代码发到电脑上的 `tools/lean_server.py`，由真正的 lean 编译一遍再回传 stdout/stderr；没填地址与 Key 时开关不可用。设置页可查看、复制或分享接口约定及最近一次真实 ping/check 请求文档，敏感请求头与密钥均脱敏；没有真实记录时会明确标注示例。
+  - 文件 Agent：开启并授权后（Android 11+ 所有文件访问权限 / Android 10 及以下存储读写权限），模型可主动列出、读取、写入与修改沙盒文件夹内的文本文件；默认沙盒为 `Documents/Smath`，支持手动输入路径、系统文件夹选择器指定、一键打开文件夹与恢复默认沙盒，越界路径（`../`、符号链接逃逸等）一律拒绝。
 - **Agent 预设**：数学问题、英语问题、知识点整理、苏格拉底式讲题、自定义；支持新建多个预设、排序、勾选后导出/导入 ZIP。预设只在会话开始时注入一次，用来设置学段与解答风格。
   - 学段：大学 / 高中 / 初中 / 小学。
   - 风格：通俗、严谨、优美、数学符号化、解释复杂符号的含义、从更本质的方法回答、先总体思路再详细过程、图文并茂（需开启绘图 Agent）、多用计算器agent（需开启任一计算类 Agent）、鼓励使用lean编译agent（需开启 lean 编译 Agent）。
@@ -27,9 +28,9 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 
 从 [Releases](https://github.com/335589054/Smath/releases) 下载 APK 安装即可，minSdk 26（Android 8.0），targetSdk 35。
 
-当前源码版本 **3.1.0**（versionCode 30）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
+当前源码版本 **3.2.0**（versionCode 31）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
 
-`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md`、`docs/release-notes-3.0.9.md` 与 `docs/release-notes-3.1.0.md`。
+`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md`、`docs/release-notes-3.0.9.md`、`docs/release-notes-3.1.0.md` 与 `docs/release-notes-3.2.0.md`。
 
 ## 配置
 
@@ -64,7 +65,7 @@ gradle --offline assembleRelease
 ```
 app/src/main/java/com/smath/app/
   api/        聊天与搜索接口、错误码目录
-  agent/      计算器、绘图解析、符号计算、lean 编译客户端、工具执行器
+  agent/      计算器、绘图解析、符号计算、lean 编译客户端、沙盒文件、工具执行器
   data/       数据模型、持久化、预设导入导出
   export/     会话导出（Markdown / ZIP）
   screenshot/ 截屏悬浮窗与录屏服务

@@ -2,6 +2,7 @@ package com.smath.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -75,6 +76,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,8 +99,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smath.app.agent.LeanClient
+import com.smath.app.agent.SandboxFiles
 import com.smath.app.api.ProviderModelsApi
 import com.smath.app.data.AgentPreset
 import com.smath.app.data.BASE_AGENT_PROMPT
@@ -209,6 +215,76 @@ fun SettingsScreen(
     }
 
     BackHandler(onBack = onClose)
+
+    // ── 文件 Agent：文件访问权限与沙盒文件夹选择 ──
+    var fileAccessTick by remember { mutableStateOf(0) }
+    var pendingFileAgentEnable by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                fileAccessTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    fun onFileAccessResult() {
+        fileAccessTick += 1
+        if (SandboxFiles.hasPermission(context)) {
+            if (pendingFileAgentEnable) viewModel.setFileAgentEnabled(true)
+        } else {
+            if (settings.fileAgentEnabled) viewModel.setFileAgentEnabled(false)
+            Toast.makeText(
+                context,
+                "未获得文件访问权限，文件 Agent 无法读写沙盒文件夹",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        pendingFileAgentEnable = false
+    }
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { onFileAccessResult() }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { onFileAccessResult() }
+    fun requestFileAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Toast.makeText(
+                context,
+                "请允许 Smath「访问所有文件」，以便文件 Agent 读写沙盒文件夹",
+                Toast.LENGTH_LONG
+            ).show()
+            val launched = SandboxFiles.allFilesAccessIntents(context).any { intent ->
+                runCatching { allFilesAccessLauncher.launch(intent) }.isSuccess
+            }
+            if (!launched) {
+                pendingFileAgentEnable = false
+                Toast.makeText(
+                    context,
+                    "无法打开授权页面，请在系统设置中手动授予「所有文件访问权限」",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        } else {
+            runCatching { legacyStorageLauncher.launch(SandboxFiles.legacyPermissions) }
+                .onFailure { pendingFileAgentEnable = false }
+        }
+    }
+    val pickSandboxFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val path = SandboxFiles.treeUriToPath(uri)
+        if (path == null) {
+            Toast.makeText(context, "只支持本机存储中的文件夹", Toast.LENGTH_LONG).show()
+        } else {
+            viewModel.setSandboxPath(path)
+            Toast.makeText(context, "沙盒文件夹已设为：$path", Toast.LENGTH_SHORT).show()
+            if (!SandboxFiles.hasPermission(context)) requestFileAccess()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -651,6 +727,144 @@ fun SettingsScreen(
                                 },
                                 shape = CircleShape
                             ) { Text("输出请求文档") }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(14.dp))
+                        // 读取 fileAccessTick，保证授权页返回后重新组合并刷新权限状态。
+                        val fileAccessGranted = fileAccessTick.let { SandboxFiles.hasPermission(context) }
+                        val sandboxRoot = SandboxFiles.resolveRoot(settings.sandboxPath)
+                        val sandboxIsDefault = settings.sandboxPath.isBlank()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "文件 Agent",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    "开启后，模型可以主动列出、读取沙盒文件夹中的文件，并在其中创建、写入和修改文件；无法访问沙盒以外的位置。需要授予文件访问权限。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = settings.fileAgentEnabled,
+                                onCheckedChange = { enabled ->
+                                    when {
+                                        !enabled -> viewModel.setFileAgentEnabled(false)
+                                        SandboxFiles.hasPermission(context) -> viewModel.setFileAgentEnabled(true)
+                                        else -> {
+                                            pendingFileAgentEnable = true
+                                            requestFileAccess()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            if (sandboxIsDefault) "沙盒文件夹（默认）" else "沙盒文件夹（自定义）",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        SelectionContainer {
+                            Text(
+                                sandboxRoot.absolutePath,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!fileAccessGranted) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "尚未授予文件访问权限",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { requestFileAccess() }) { Text("去授权") }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        var sandboxDraft by remember(settings.sandboxPath) {
+                            mutableStateOf(sandboxRoot.absolutePath)
+                        }
+                        OutlinedTextField(
+                            value = sandboxDraft,
+                            onValueChange = { sandboxDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("手动指定沙盒路径") },
+                            placeholder = { Text(SandboxFiles.defaultRoot().absolutePath) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(13.dp),
+                            trailingIcon = {
+                                if (sandboxDraft.trim() != sandboxRoot.absolutePath) {
+                                    TextButton(onClick = {
+                                        val draft = sandboxDraft.trim()
+                                        if (draft.isNotEmpty() && !draft.startsWith("/")) {
+                                            Toast.makeText(
+                                                context,
+                                                "请输入以 / 开头的绝对路径",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            viewModel.setSandboxPath(draft)
+                                            Toast.makeText(
+                                                context,
+                                                if (draft.isEmpty()) "已恢复默认沙盒" else "沙盒路径已更新",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }) { Text("保存") }
+                                }
+                            }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        pickSandboxFolder.launch(SandboxFiles.documentUri(sandboxRoot))
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            "没有可用的文件夹选择器，请手动输入路径",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                shape = CircleShape
+                            ) { Text("选择文件夹") }
+                            OutlinedButton(
+                                onClick = {
+                                    if (!SandboxFiles.hasPermission(context)) {
+                                        requestFileAccess()
+                                    } else if (!SandboxFiles.openFolder(context, sandboxRoot)) {
+                                        Toast.makeText(
+                                            context,
+                                            "没有可用的文件管理器，沙盒位于：${sandboxRoot.absolutePath}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                shape = CircleShape
+                            ) { Text("打开文件夹") }
+                        }
+                        if (!sandboxIsDefault) {
+                            TextButton(onClick = { viewModel.setSandboxPath("") }) {
+                                Text("恢复默认沙盒")
+                            }
                         }
                     }
                 }

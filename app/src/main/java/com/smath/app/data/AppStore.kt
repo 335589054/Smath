@@ -102,7 +102,9 @@ class AppStore(private val context: Context) {
             thinkingLevel = settings.thinking,
             drawingCanvasSize = settings.drawingCanvasSize.takeIf { it in 320..1600 } ?: 720,
             // Gson 读旧 JSON 时缺失的 Float 字段是 0 而不是 Kotlin 默认值 1，越界一律回落到标准字号。
-            chatFontScale = settings.chatFontScale.takeIf { it in 0.8f..1.6f } ?: 1f
+            chatFontScale = settings.chatFontScale.takeIf { it in 0.8f..1.6f } ?: 1f,
+            // Gson 读旧 JSON 时缺失的 String 字段为 null，这里统一回落为空串（= 默认沙盒）。
+            sandboxPath = (settings.sandboxPath as String?).orEmpty()
         )
         // Gson 反序列化旧 JSON 时不会执行 Kotlin 字段默认值；显式修复新增集合，避免旧会话空指针。
         val conversations = data.conversations.map { conversation ->

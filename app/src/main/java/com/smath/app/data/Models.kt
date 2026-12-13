@@ -165,7 +165,11 @@ data class AppSettings(
     /** lean 编译 Agent：调用局域网里的 lean_server.py 真正编译 Lean 4 代码。 */
     val leanAgentEnabled: Boolean = false,
     val leanServerUrl: String = "",
-    val leanApiKey: String = ""
+    val leanApiKey: String = "",
+    /** 文件 Agent：允许模型列出、读取、写入与修改沙盒文件夹中的文件。 */
+    val fileAgentEnabled: Boolean = false,
+    /** 沙盒文件夹的绝对路径；空字符串表示默认沙盒 Documents/Smath。 */
+    val sandboxPath: String = ""
 ) {
     val thinking: ThinkingLevel get() = thinkingLevel ?: ThinkingLevel.MEDIUM
 }
@@ -378,9 +382,10 @@ fun buildSystemPrompt(
     drawingEnabled: Boolean = false,
     calculatorEnabled: Boolean = false,
     linearAlgebraEnabled: Boolean = false,
-    leanEnabled: Boolean = false
+    leanEnabled: Boolean = false,
+    fileEnabled: Boolean = false
 ): String {
-    val anyTool = drawingEnabled || calculatorEnabled || linearAlgebraEnabled || leanEnabled
+    val anyTool = drawingEnabled || calculatorEnabled || linearAlgebraEnabled || leanEnabled || fileEnabled
     val parts = mutableListOf<String>()
     if (preset.injectBasePrompt && globalPrompt.isNotBlank()) {
         parts += globalPrompt.trim()
@@ -404,7 +409,8 @@ fun buildSystemPrompt(
             drawingEnabled = drawingEnabled,
             calculatorEnabled = calculatorEnabled,
             linearAlgebraEnabled = linearAlgebraEnabled,
-            leanEnabled = leanEnabled
+            leanEnabled = leanEnabled,
+            fileEnabled = fileEnabled
         )
     }
     parts += "回答时请使用 Markdown 排版；数学公式使用 LaTeX，行内公式用 \$...\$，独立公式用 \$\$...\$\$；代码、表格和列表保持结构清晰。"
@@ -415,13 +421,15 @@ private fun nativeToolInstructions(
     drawingEnabled: Boolean,
     calculatorEnabled: Boolean,
     linearAlgebraEnabled: Boolean,
-    leanEnabled: Boolean
+    leanEnabled: Boolean,
+    fileEnabled: Boolean = false
 ): String {
     val enabled = buildList {
         if (calculatorEnabled) add("smath_calculate（精确数值/复数计算）")
         if (drawingEnabled) add("smath_draw（函数、参数方程与几何绘图；成功后可把命令用 paint 标记写进正文直接展示图）")
         if (linearAlgebraEnabled) add("smath_linear_algebra（矩阵与精确符号运算）")
         if (leanEnabled) add("smath_lean_check（真正编译 Lean 4 代码）")
+        if (fileEnabled) add(FILE_TOOL_LINE)
     }
     return NATIVE_TOOL_PROTOCOL + "\n\n本轮可用工具：\n" +
         enabled.joinToString("\n") { "- $it" } +
@@ -437,7 +445,8 @@ fun migrateSystemPromptToNative(
     drawingEnabled: Boolean,
     calculatorEnabled: Boolean,
     linearAlgebraEnabled: Boolean,
-    leanEnabled: Boolean
+    leanEnabled: Boolean,
+    fileEnabled: Boolean = false
 ): String {
     var migrated = systemPrompt
     listOf(
@@ -452,7 +461,7 @@ fun migrateSystemPromptToNative(
     // 旧版原生协议后面还跟着“本轮可用工具”清单，整段一起换掉，避免规则重复或互相冲突。
     migrated = migrated.replace(NATIVE_TOOL_LIST_REGEX, "")
     migrated = migrated.replace(Regex("\n{3,}"), "\n\n").trim()
-    val anyTool = drawingEnabled || calculatorEnabled || linearAlgebraEnabled || leanEnabled
+    val anyTool = drawingEnabled || calculatorEnabled || linearAlgebraEnabled || leanEnabled || fileEnabled
     if (anyTool) {
         migrated = listOf(
             migrated,
@@ -460,12 +469,20 @@ fun migrateSystemPromptToNative(
                 drawingEnabled = drawingEnabled,
                 calculatorEnabled = calculatorEnabled,
                 linearAlgebraEnabled = linearAlgebraEnabled,
-                leanEnabled = leanEnabled
+                leanEnabled = leanEnabled,
+                fileEnabled = fileEnabled
             )
         ).filter { it.isNotBlank() }.joinToString("\n\n")
     }
     return migrated
 }
+
+/** 文件 Agent 在“本轮可用工具”清单中的说明。 */
+private const val FILE_TOOL_LINE = "smath_fs_list / smath_fs_read / smath_fs_write / smath_fs_edit" +
+    "（主动列出、读取、创建和修改用户沙盒文件夹中的文本文件；路径相对沙盒根目录。" +
+    "用户提到“文件”“笔记”“作业”等资料时先用 smath_fs_list 查看，再按需读取；" +
+    "修改前先读取最新内容，局部修改用 smath_fs_edit；不要擅自覆盖或清空用户已有文件，" +
+    "拿不准时先询问用户）"
 
 private val NATIVE_TOOL_LIST_REGEX = Regex(
     """\s*本轮可用工具：[\s\S]*?各工具的参数、命令语法和限制以 function schema 为准。"""

@@ -109,12 +109,14 @@ object ToolRunner {
         drawingEnabled: Boolean,
         calculatorEnabled: Boolean,
         linearAlgebraEnabled: Boolean,
-        leanEnabled: Boolean
+        leanEnabled: Boolean,
+        fileEnabled: Boolean = false
     ): List<NativeToolSchema> = buildNativeToolSchemas(
         drawingEnabled = drawingEnabled,
         calculatorEnabled = calculatorEnabled,
         linearAlgebraEnabled = linearAlgebraEnabled,
-        leanEnabled = leanEnabled
+        leanEnabled = leanEnabled,
+        fileEnabled = fileEnabled
     )
 
     /**
@@ -124,7 +126,9 @@ object ToolRunner {
     suspend fun executeNative(
         call: NativeToolCall,
         drawingCanvasSize: Int,
-        lean: LeanClient.LeanConfig
+        lean: LeanClient.LeanConfig,
+        /** 文件 Agent 的沙盒根目录；null 表示未开启文件 Agent。 */
+        sandboxRoot: java.io.File? = null
     ): NativeExecution = withContext(Dispatchers.IO) {
         val startedNs = System.nanoTime()
         val kind = when (call.name) {
@@ -132,6 +136,7 @@ object ToolRunner {
             NATIVE_DRAW -> KIND_PAINT
             NATIVE_LINEAR_ALGEBRA -> KIND_LINALG
             NATIVE_LEAN_CHECK -> KIND_LEAN
+            in NATIVE_FS_TOOLS -> call.name
             else -> "unknown"
         }
         val label = when (call.name) {
@@ -139,6 +144,10 @@ object ToolRunner {
             NATIVE_DRAW -> "函数绘图"
             NATIVE_LINEAR_ALGEBRA -> "线性代数"
             NATIVE_LEAN_CHECK -> "Lean 4 检查"
+            NATIVE_FS_LIST -> "列出文件"
+            NATIVE_FS_READ -> "读取文件"
+            NATIVE_FS_WRITE -> "写入文件"
+            NATIVE_FS_EDIT -> "修改文件"
             else -> "未知工具"
         }
         var result: String
@@ -180,15 +189,57 @@ object ToolRunner {
                     result = check.raw.ifBlank { check.summary }
                     ok = check.ok
                 }
+                in NATIVE_FS_TOOLS -> {
+                    val root = sandboxRoot ?: throw SandboxFiles.SandboxException(
+                        "文件 Agent 未开启。如需读写文件，请提醒用户在「设置 - 特殊 Agent」中开启文件 Agent。"
+                    )
+                    val args = parseNativeArguments(call.arguments.ifBlank { "{}" })
+                    val outcome = when (call.name) {
+                        NATIVE_FS_LIST -> SandboxFiles.list(
+                            root = root,
+                            path = args.optionalNativeString("path"),
+                            recursive = args.optionalNativeBoolean("recursive") ?: false
+                        )
+                        NATIVE_FS_READ -> SandboxFiles.read(
+                            root = root,
+                            path = args.requireNativeString("path"),
+                            startLine = args.optionalNativeInt("start_line"),
+                            maxLines = args.optionalNativeInt("max_lines")
+                        )
+                        NATIVE_FS_WRITE -> SandboxFiles.write(
+                            root = root,
+                            path = args.requireNativeString("path"),
+                            content = args.requireNativeText("content"),
+                            append = args.optionalNativeBoolean("append") ?: false
+                        )
+                        else -> SandboxFiles.edit(
+                            root = root,
+                            path = args.requireNativeString("path"),
+                            oldText = args.requireNativeText("old_text"),
+                            newText = args.requireNativeText("new_text"),
+                            replaceAll = args.optionalNativeBoolean("replace_all") ?: false
+                        )
+                    }
+                    result = outcome.text
+                    ok = outcome.ok
+                }
                 else -> {
                     result = "未知工具：${call.name.ifBlank { "（空工具名）" }}；" +
-                        "支持 smath_calculate、smath_draw、smath_linear_algebra、smath_lean_check"
+                        "支持 smath_calculate、smath_draw、smath_linear_algebra、smath_lean_check、" +
+                        "smath_fs_list、smath_fs_read、smath_fs_write、smath_fs_edit"
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: NativeArgumentException) {
             result = "工具参数错误：${e.message ?: "无法读取参数"}"
+        } catch (e: SandboxFiles.SandboxException) {
+            result = "文件操作失败：${e.message ?: "未知错误"}"
+        } catch (e: SecurityException) {
+            result = "文件操作被系统拒绝（缺少文件访问权限）：${e.message ?: ""}。" +
+                "请提醒用户在「设置 - 特殊 Agent - 文件 Agent」中重新授权。"
+        } catch (e: java.io.IOException) {
+            result = "文件读写失败：${e.message ?: e.javaClass.simpleName}（可能缺少文件访问权限或文件被占用）"
         } catch (t: Throwable) {
             result = "工具执行失败：${t.message ?: t.javaClass.simpleName}"
         }

@@ -9,6 +9,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.smath.app.SmathAppContext
 import com.smath.app.agent.LeanClient
+import com.smath.app.agent.SandboxFiles
 import com.smath.app.api.ApiCallException
 import com.smath.app.api.ApiErrorCatalog
 import com.smath.app.api.ChatApi
@@ -366,7 +367,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     drawingEnabled = _data.value.settings.drawingAgentEnabled,
                     calculatorEnabled = _data.value.settings.calculatorAgentEnabled,
                     linearAlgebraEnabled = _data.value.settings.linearAlgebraAgentEnabled,
-                    leanEnabled = _data.value.settings.leanAgentEnabled
+                    leanEnabled = _data.value.settings.leanAgentEnabled,
+                    fileEnabled = _data.value.settings.fileAgentEnabled
                 ),
                 presetId = preset.id,
                 presetName = preset.name,
@@ -505,7 +507,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     drawingEnabled = settings.drawingAgentEnabled,
                     calculatorEnabled = settings.calculatorAgentEnabled,
                     linearAlgebraEnabled = settings.linearAlgebraAgentEnabled,
-                    leanEnabled = settings.leanAgentEnabled
+                    leanEnabled = settings.leanAgentEnabled,
+                    fileEnabled = settings.fileAgentEnabled
                 )
                 val system = listOf(nativeSystemPrompt, topology, searchContext)
                     .filter { it.isNotBlank() }.joinToString("\n\n")
@@ -774,6 +777,36 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLinearAlgebraAgentEnabled(enabled: Boolean) {
         updateData { it.copy(settings = it.settings.copy(linearAlgebraAgentEnabled = enabled)) }
+    }
+
+    /**
+     * 文件 Agent 开关。开启前必须已经拿到文件访问权限（由设置页负责申请），
+     * 并会顺手创建沙盒文件夹。
+     */
+    fun setFileAgentEnabled(enabled: Boolean) {
+        if (enabled) {
+            if (!SandboxFiles.hasPermission(getApplication())) {
+                _events.tryEmit("未获得文件访问权限，无法开启文件 Agent")
+                return
+            }
+            val root = SandboxFiles.resolveRoot(_data.value.settings.sandboxPath)
+            SandboxFiles.ensureRoot(root)?.let { error ->
+                _events.tryEmit(error)
+                return
+            }
+        }
+        updateData { it.copy(settings = it.settings.copy(fileAgentEnabled = enabled)) }
+    }
+
+    /** 设置沙盒文件夹；传空串恢复默认沙盒。 */
+    fun setSandboxPath(path: String) {
+        val clean = path.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+        val defaultPath = SandboxFiles.defaultRoot().absolutePath
+        val stored = if (clean == defaultPath) "" else clean
+        if (stored.isNotEmpty() && SandboxFiles.hasPermission(getApplication())) {
+            SandboxFiles.ensureRoot(SandboxFiles.resolveRoot(stored))?.let { _events.tryEmit(it) }
+        }
+        updateData { it.copy(settings = it.settings.copy(sandboxPath = stored)) }
     }
 
     fun setAutoFollowStreaming(enabled: Boolean) {
