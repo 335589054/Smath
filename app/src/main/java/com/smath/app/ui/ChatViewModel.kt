@@ -18,6 +18,7 @@ import com.smath.app.data.AgentPreset
 import com.smath.app.data.AnswerStyle
 import com.smath.app.data.AppData
 import com.smath.app.data.AppStore
+import com.smath.app.data.AttachedFile
 import com.smath.app.data.BranchNode
 import com.smath.app.data.ChatMessage
 import com.smath.app.data.ContextReference
@@ -347,10 +348,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun send(
         text: String,
         imagePaths: List<String>,
-        contextRefs: List<ContextReference> = emptyList()
+        contextRefs: List<ContextReference> = emptyList(),
+        attachedFiles: List<AttachedFile> = emptyList()
     ) {
         val clean = text.trim()
-        if (clean.isEmpty() && imagePaths.isEmpty()) return
+        if (clean.isEmpty() && imagePaths.isEmpty() && attachedFiles.isEmpty()) return
         if (generationJob?.isActive == true) {
             _events.tryEmit("正在回答中，请稍候或先停止生成")
             return
@@ -360,7 +362,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val preset = currentPreset()
             conv = Conversation(
                 id = UUID.randomUUID().toString(),
-                title = makeTitle(clean, imagePaths.isNotEmpty()),
+                title = makeTitle(clean, imagePaths.isNotEmpty(), attachedFiles),
                 systemPrompt = buildSystemPrompt(
                     preset = preset,
                     globalPrompt = _data.value.settings.globalPrompt,
@@ -393,12 +395,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             role = "user",
             content = clean,
             imagePaths = imagePaths,
+            attachedFiles = attachedFiles,
             contextRefs = contextRefs
         )
         val firstUser = conv.messages.none { it.role == "user" }
         updateConversation(conv.id) { current ->
             current.copy(
-                title = if (firstUser) makeTitle(clean, imagePaths.isNotEmpty()) else current.title,
+                title = if (firstUser) makeTitle(clean, imagePaths.isNotEmpty(), attachedFiles) else current.title,
                 messages = current.messages + userMessage,
                 updatedAt = System.currentTimeMillis()
             )
@@ -406,10 +409,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         startGeneration(conv.id)
     }
 
-    private fun makeTitle(text: String, hasImages: Boolean): String {
+    private fun makeTitle(
+        text: String,
+        hasImages: Boolean,
+        files: List<AttachedFile> = emptyList()
+    ): String {
         val base = text.replace(Regex("\\s+"), " ").trim()
         return when {
             base.isNotEmpty() -> base.take(24)
+            files.size == 1 -> "分析 ${files.first().name}".take(24)
+            files.isNotEmpty() -> "分析 ${files.size} 个文件"
             hasImages -> "图片对话"
             else -> "新对话"
         }
@@ -471,14 +480,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (settings.webSearchByDefault) {
                     latest = latest.copy(phase = "正在联网搜索")
                     publish(true)
-                    val query = roundUser?.content.orEmpty().ifBlank { "图片内容" }
+                    val query = roundUser?.content.orEmpty().ifBlank {
+                        when {
+                            roundUser?.files?.isNotEmpty() == true -> roundUser.files.first().name
+                            else -> "图片内容"
+                        }
+                    }
                     val searchKey = settings.searchApiKey.ifBlank {
                         settings.providers.firstOrNull { it.id == "deepseek" }?.apiKey.orEmpty()
                     }
                     try {
                         val outcome = api.search(query, searchKey, settings.searchCount)
                         latest = latest.copy(citations = outcome.citations)
-                        searchNotice = "已联网搜索 · ${outcome.citations.size} 个来源"
+                        searchNotice = if (settings.displaySearchCitations) {
+                            "已联网搜索 · ${outcome.citations.size} 个来源"
+                        } else {
+                            "已联网搜索"
+                        }
                     } catch (e: ApiCallException) {
                         searchNotice = "联网搜索未完成：${e.info.label}。已改为直接回答。"
                     }
@@ -496,7 +514,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val searchContext = if (latest.citations.isNotEmpty()) {
                     buildSearchContext(
-                        com.smath.app.api.SearchOutcome(roundUser?.content.orEmpty(), latest.citations)
+                        outcome = com.smath.app.api.SearchOutcome(roundUser?.content.orEmpty(), latest.citations),
+                        includeCitationMarkers = settings.displaySearchCitations
                     )
                 } else ""
                 val topology = if (conversation.complexBranching && branchParents.size >= 2) {
@@ -734,7 +753,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         updateConversation(conv.id) {
             it.copy(
                 messages = kept,
-                title = if (it.titleGenerated) it.title else makeTitle(clean, edited.imagePaths.isNotEmpty()),
+                title = if (it.titleGenerated) it.title else makeTitle(clean, edited.imagePaths.isNotEmpty(), edited.files),
                 updatedAt = System.currentTimeMillis()
             )
         }
@@ -743,6 +762,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setWebSearch(enabled: Boolean) {
         updateData { it.copy(settings = it.settings.copy(webSearchByDefault = enabled)) }
+    }
+
+    fun setShowSearchCitations(enabled: Boolean) {
+        updateData { it.copy(settings = it.settings.copy(showSearchCitations = enabled)) }
     }
 
     fun setListMode(mode: ListMode) {

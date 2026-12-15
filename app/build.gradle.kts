@@ -21,8 +21,8 @@ android {
         applicationId = "com.smath.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "3.2.0"
+        versionCode = 33
+        versionName = "3.4.0"
     }
 
     signingConfigs {

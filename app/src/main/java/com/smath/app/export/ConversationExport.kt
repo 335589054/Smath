@@ -106,7 +106,11 @@ object ConversationExport {
         }
         appendLine()
         conversation.messages.forEach { message ->
-            if (message.content.isBlank() && message.imagePaths.isEmpty() && message.error == null) {
+            if (message.content.isBlank() &&
+                message.imagePaths.isEmpty() &&
+                message.files.isEmpty() &&
+                message.error == null
+            ) {
                 return@forEach
             }
             appendLine("---")
@@ -124,6 +128,10 @@ object ConversationExport {
                     appendLine("![图片 ${index + 1}]($url)")
                     appendLine()
                 }
+            }
+            if (message.files.isNotEmpty()) {
+                appendLine("> 附件文件：${message.files.joinToString("、") { it.name }}")
+                appendLine()
             }
             if (message.reasoning.isNotBlank()) {
                 appendLine("<details>")

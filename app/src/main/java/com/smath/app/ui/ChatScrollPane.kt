@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.smath.app.data.AttachedFile
 import com.smath.app.data.ChatMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
@@ -90,6 +91,7 @@ fun ChatScrollPane(
     drawingCanvasSize: Int,
     fontScale: Float = 1f,
     autoFollowStreaming: Boolean,
+    showSearchCitations: Boolean = true,
     thinkingStates: MutableMap<String, Boolean>,
     heights: MutableMap<String, Int>,
     heightRevision: Int,
@@ -97,6 +99,7 @@ fun ChatScrollPane(
     controller: ChatScrollController,
     onEditMessage: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
+    onFileClick: (AttachedFile) -> Unit = {},
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
     welcome: (@Composable () -> Unit)? = null,
@@ -278,6 +281,7 @@ fun ChatScrollPane(
                         canEdit = message.id == lastUserId && streaming == null,
                         onEdit = { onEditMessage(message) },
                         onImageClick = onImageClick,
+                        onFileClick = onFileClick,
                         fontScale = fontScale
                     )
                 } else {
@@ -291,6 +295,7 @@ fun ChatScrollPane(
                         },
                         heights = heights,
                         onSegmentHeight = { key, value -> onMarkdownHeight(index, key, value) },
+                        showSearchCitations = showSearchCitations,
                         canRetry = message.id == lastMessageId && message.error != null && streaming == null,
                         onRetry = onRetry,
                         canRegenerate = message.id == lastMessageId && streaming == null,

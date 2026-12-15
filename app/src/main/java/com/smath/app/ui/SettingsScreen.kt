@@ -47,18 +47,21 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -79,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +92,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -122,6 +127,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private enum class SettingsPage(val title: String, val subtitle: String) {
+    ROOT("设置", "按分类管理模型、Agent 与体验"),
+    MODELS("模型与 API Key", "服务商配置、模型发现与默认模型"),
+    SEARCH("联网搜索", "搜索接口、返回条数与来源显示"),
+    PRESETS("Agent 预设与提示词", "对话预设、导入导出与全局提示词"),
+    SPECIAL_AGENTS("特殊 Agent", "绘图、计算器、线代、Lean 与文件 Agent"),
+    CHAT_APPEARANCE("对话与外观", "主题、字号、自动跟随、图片压缩与截屏"),
+    SYSTEM("用量、更新与关于", "Token 统计、版本检查与应用信息")
+}
+
 @Composable
 fun SettingsScreen(
     viewModel: ChatViewModel,
@@ -130,6 +145,7 @@ fun SettingsScreen(
 ) {
     val data by viewModel.data.collectAsStateWithLifecycle()
     val settings = data.settings
+    var currentPage by remember { mutableStateOf(SettingsPage.ROOT) }
     var expandedProviderId by remember { mutableStateOf(settings.activeProviderId) }
     var deleteTarget by remember { mutableStateOf<ProviderConfig?>(null) }
     var editingPreset by remember { mutableStateOf<AgentPreset?>(null) }
@@ -214,7 +230,10 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(onBack = onClose)
+    val handleBack: () -> Unit = {
+        if (currentPage == SettingsPage.ROOT) onClose() else currentPage = SettingsPage.ROOT
+    }
+    BackHandler(onBack = handleBack)
 
     // ── 文件 Agent：文件访问权限与沙盒文件夹选择 ──
     var fileAccessTick by remember { mutableStateOf(0) }
@@ -300,897 +319,985 @@ fun SettingsScreen(
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) {
+            IconButton(onClick = handleBack) {
                 Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    "设置",
+                    currentPage.title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "模型和 API Key",
+                    currentPage.subtitle,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             SmathLogo(size = 28)
             Spacer(Modifier.width(10.dp))
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                SectionLabel("模型和 API Key")
-                Text(
-                    "预置了 DeepSeek 官方；其他 OpenAI 兼容服务商可自行添加并一键获取模型列表。Key 只保存在本机。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-                Spacer(Modifier.height(8.dp))
-            }
+        val appVersion = remember {
+            runCatching {
+                context.packageManager
+                    .getPackageInfo(context.packageName, 0)
+                    .versionName
+            }.getOrNull() ?: ""
+        }
 
-            items(settings.providers, key = { it.id }) { provider ->
-                ProviderCard(
-                    provider = provider,
-                    active = provider.id == settings.activeProviderId,
-                    activeModel = settings.activeModel,
-                    expanded = expandedProviderId == provider.id,
-                    canDelete = settings.providers.size > 1,
-                    onToggle = {
-                        expandedProviderId = if (expandedProviderId == provider.id) "" else provider.id
-                    },
-                    onUse = { viewModel.setActiveProvider(provider.id) },
-                    onSelectModel = { model ->
-                        viewModel.setActiveProvider(provider.id)
-                        viewModel.setActiveModel(model)
-                    },
-                    onUpdate = viewModel::updateProvider,
-                    onDelete = { deleteTarget = provider }
-                )
-            }
+        key(currentPage) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (currentPage) {
+                    SettingsPage.ROOT -> {
+                        val activeProvider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
+                        val enabledAgents = buildList {
+                            if (settings.drawingAgentEnabled) add("绘图")
+                            if (settings.calculatorAgentEnabled) add("计算器")
+                            if (settings.linearAlgebraAgentEnabled) add("线代")
+                            if (settings.leanAgentEnabled) add("Lean")
+                            if (settings.fileAgentEnabled) add("文件")
+                        }
+                        val darkLabel = when (settings.darkMode) {
+                            "light" -> "浅色"
+                            "dark" -> "深色"
+                            else -> "跟随系统"
+                        }
+                        val followLabel = if (settings.autoFollowStreaming) "自动跟随" else "手动滚动"
+                        val totalTokens = data.usage.sumOf { it.totalTokens }
 
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { showAddProvider = true },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(9.dp))
-                        Text(
-                            "添加自定义服务商",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
+                        item { SectionLabel("模型与搜索") }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.Key,
+                                title = "模型与 API Key",
+                                summary = "${activeProvider?.name ?: "未选择"} · ${settings.activeModel.ifBlank { "未选模型" }}",
+                                onClick = { currentPage = SettingsPage.MODELS }
+                            )
+                        }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.Public,
+                                title = "联网搜索",
+                                summary = "${if (settings.webSearchByDefault) "默认开启" else "默认关闭"} · ${settings.searchCount} 条 · ${if (settings.displaySearchCitations) "显示来源" else "隐藏来源"}",
+                                onClick = { currentPage = SettingsPage.SEARCH }
+                            )
+                        }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("联网搜索") }
-            item {
-                SearchSettingsCard(
-                    searchApiKey = settings.searchApiKey,
-                    searchCount = settings.searchCount,
-                    webSearchByDefault = settings.webSearchByDefault,
-                    onSearchKeyChange = viewModel::setSearchKey,
-                    onSearchCountChange = viewModel::setSearchCount,
-                    onToggleDefault = viewModel::setWebSearch
-                )
-            }
+                        item { Spacer(Modifier.height(8.dp)) }
+                        item { SectionLabel("Agent 能力") }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.Tune,
+                                title = "Agent 预设与提示词",
+                                summary = "${settings.presets.size} 个对话预设 · 全局提示词",
+                                onClick = { currentPage = SettingsPage.PRESETS }
+                            )
+                        }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "特殊 Agent",
+                                summary = if (enabledAgents.isEmpty()) "全部关闭" else "已开启：${enabledAgents.joinToString(" / ")}",
+                                onClick = { currentPage = SettingsPage.SPECIAL_AGENTS }
+                            )
+                        }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("Agent 预设") }
-            item {
-                Text(
-                    "预设会在新对话开始时注入一次学段与解答风格提示词；对话开始后不可更改。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-            }
-            items(settings.presets, key = { "preset_${it.id}" }) { preset ->
-                val index = settings.presets.indexOfFirst { it.id == preset.id }
-                PresetRow(
-                    preset = preset,
-                    selecting = selectingPresets,
-                    selected = preset.id in selectedPresetIds,
-                    canMoveUp = index > 0,
-                    canMoveDown = index in 0 until settings.presets.lastIndex,
-                    onMoveUp = { viewModel.movePreset(preset.id, -1) },
-                    onMoveDown = { viewModel.movePreset(preset.id, 1) },
-                    onClick = {
-                        if (selectingPresets) {
-                            selectedPresetIds = if (preset.id in selectedPresetIds) {
-                                selectedPresetIds - preset.id
-                            } else {
-                                selectedPresetIds + preset.id
-                            }
-                        } else {
-                            editingPresetIsNew = false
-                            editingPreset = preset
+                        item { Spacer(Modifier.height(8.dp)) }
+                        item { SectionLabel("体验与界面") }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.Palette,
+                                title = "对话与外观",
+                                summary = "$darkLabel · 字号 ${(settings.chatFontScale * 100).roundToInt()}% · $followLabel",
+                                onClick = { currentPage = SettingsPage.CHAT_APPEARANCE }
+                            )
+                        }
+
+                        item { Spacer(Modifier.height(8.dp)) }
+                        item { SectionLabel("系统与数据") }
+                        item {
+                            SettingsCategoryRow(
+                                icon = Icons.Rounded.Info,
+                                title = "用量、更新与关于",
+                                summary = "v${appVersion.ifBlank { "-" }} · 累计 ${formatTokensM(totalTokens)} tokens",
+                                onClick = { currentPage = SettingsPage.SYSTEM }
+                            )
                         }
                     }
-                )
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = {
-                        openPresetZip.launch(arrayOf("application/zip", "application/json"))
-                    }, enabled = !presetTransferBusy) {
-                        Text("导入")
-                    }
-                    TextButton(
-                        onClick = {
-                            val targets = settings.presets.filter { it.id in selectedPresetIds }
-                            if (targets.isEmpty()) return@TextButton
-                            pendingPresetExport = targets
-                            createPresetZip.launch(PresetTransfer.suggestedZipName())
-                        },
-                        enabled = !presetTransferBusy && selectedPresetIds.isNotEmpty()
-                    ) {
-                        Text(
-                            if (selectedPresetIds.isEmpty()) {
-                                "导出所选"
-                            } else {
-                                "导出所选 (${selectedPresetIds.size})"
-                            }
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (selectingPresets) {
-                        TextButton(onClick = {
-                            selectedPresetIds = if (selectedPresetIds.size == settings.presets.size) {
-                                emptySet()
-                            } else {
-                                settings.presets.map { it.id }.toSet()
-                            }
-                        }) {
+
+                    SettingsPage.MODELS -> {
+                        item {
+                            SectionLabel("模型和 API Key")
                             Text(
-                                if (selectedPresetIds.size == settings.presets.size) {
-                                    "取消全选"
-                                } else {
-                                    "全选"
-                                }
+                                "预置了 DeepSeek 官方；其他 OpenAI 兼容服务商可自行添加并一键获取模型列表。Key 只保存在本机。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        items(settings.providers, key = { it.id }) { provider ->
+                            ProviderCard(
+                                provider = provider,
+                                active = provider.id == settings.activeProviderId,
+                                activeModel = settings.activeModel,
+                                expanded = expandedProviderId == provider.id,
+                                canDelete = settings.providers.size > 1,
+                                onToggle = {
+                                    expandedProviderId = if (expandedProviderId == provider.id) "" else provider.id
+                                },
+                                onUse = { viewModel.setActiveProvider(provider.id) },
+                                onSelectModel = { model ->
+                                    viewModel.setActiveProvider(provider.id)
+                                    viewModel.setActiveModel(model)
+                                },
+                                onUpdate = viewModel::updateProvider,
+                                onDelete = { deleteTarget = provider }
                             )
                         }
-                    }
-                    TextButton(onClick = {
-                        selectingPresets = !selectingPresets
-                        selectedPresetIds = if (selectingPresets) {
-                            settings.presets.map { it.id }.toSet()
-                        } else {
-                            emptySet()
-                        }
-                    }) {
-                        Text(if (selectingPresets) "完成" else "多选")
-                    }
-                }
-            }
-            item {
-                TextButton(
-                    onClick = {
-                        editingPresetIsNew = true
-                        editingPreset = AgentPreset(
-                            id = "",
-                            name = "新预设",
-                            builtIn = false,
-                            icon = "custom"
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建预设")
-                }
-            }
-            if (presetTransferBusy) {
-                item { LoadingRow("正在处理预设文件…") }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("全局提示词") }
-            item {
-                GlobalPromptCard(
-                    prompt = settings.globalPrompt,
-                    onEdit = { editingGlobalPrompt = true }
-                )
-            }
-
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("特殊 Agent") }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "绘图 Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showAddProvider = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant
                                 )
-                                Text(
-                                    "让模型用一组绘图命令生成可缩放、可编辑的函数图像。只在新对话开始时注入使用说明。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.drawingAgentEnabled,
-                                onCheckedChange = viewModel::setDrawingAgentEnabled
-                            )
-                        }
-                        if (settings.drawingAgentEnabled) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                "初始视野尺寸",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "画布没有边界，这里只决定第一次打开时的显示范围；坐标可以无限延伸。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(480, 720, 960).forEach { size ->
-                                    FilterChip(
-                                        selected = settings.drawingCanvasSize == size,
-                                        onClick = { viewModel.setDrawingCanvasSize(size) },
-                                        label = { Text("$size px") }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(
+                                        "添加自定义服务商",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.Calculate,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                    }
+
+                    SettingsPage.SEARCH -> {
+                        item { SectionLabel("联网搜索") }
+                        item {
+                            SearchSettingsCard(
+                                searchApiKey = settings.searchApiKey,
+                                searchCount = settings.searchCount,
+                                webSearchByDefault = settings.webSearchByDefault,
+                                showSearchCitations = settings.displaySearchCitations,
+                                onSearchKeyChange = viewModel::setSearchKey,
+                                onSearchCountChange = viewModel::setSearchCount,
+                                onToggleDefault = viewModel::setWebSearch,
+                                onToggleShowCitations = viewModel::setShowSearchCitations
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "计算器 Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "让模型在回答中调用本地计算器，支持复数与常见数值函数，结果显示为可复制的卡片。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.calculatorAgentEnabled,
-                                onCheckedChange = viewModel::setCalculatorAgentEnabled
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.Functions,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "线性代数计算器 Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "支持行列式、特征多项式、求逆、秩、解方程组、矩阵乘法与符号因式分解，结果以 LaTeX 显示。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.linearAlgebraAgentEnabled,
-                                onCheckedChange = viewModel::setLinearAlgebraAgentEnabled
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = { showLinalgSample = true },
-                            shape = CircleShape
-                        ) { Text("查看工具示例效果") }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        val leanReady = settings.leanServerUrl.isNotBlank() &&
-                            settings.leanApiKey.isNotBlank()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.Science,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "lean 编译 Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "需要lean编译工具：先在电脑上运行 tools/lean_server.py，把地址和 Key 填进来，才允许开启。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.leanAgentEnabled,
-                                enabled = leanReady,
-                                onCheckedChange = viewModel::setLeanAgentEnabled
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = settings.leanServerUrl,
-                            onValueChange = viewModel::setLeanServerUrl,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("服务地址") },
-                            placeholder = { Text("http://192.168.1.10:8765") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(13.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = settings.leanApiKey,
-                            onValueChange = viewModel::setLeanApiKey,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("API Key") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            shape = RoundedCornerShape(13.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(
-                                onClick = viewModel::testLeanConnection,
-                                enabled = leanReady,
-                                shape = CircleShape
-                            ) { Text("测试连接") }
-                            if (!leanReady) {
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    "需要lean编译工具",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    leanDocumentsForExport = false
-                                    showLeanDocuments = true
-                                },
-                                shape = CircleShape
-                            ) { Text("查看请求文档") }
-                            OutlinedButton(
-                                onClick = {
-                                    leanDocumentsForExport = true
-                                    showLeanDocuments = true
-                                },
-                                shape = CircleShape
-                            ) { Text("输出请求文档") }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        // 读取 fileAccessTick，保证授权页返回后重新组合并刷新权限状态。
-                        val fileAccessGranted = fileAccessTick.let { SandboxFiles.hasPermission(context) }
-                        val sandboxRoot = SandboxFiles.resolveRoot(settings.sandboxPath)
-                        val sandboxIsDefault = settings.sandboxPath.isBlank()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "文件 Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "开启后，模型可以主动列出、读取沙盒文件夹中的文件，并在其中创建、写入和修改文件；无法访问沙盒以外的位置。需要授予文件访问权限。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.fileAgentEnabled,
-                                onCheckedChange = { enabled ->
-                                    when {
-                                        !enabled -> viewModel.setFileAgentEnabled(false)
-                                        SandboxFiles.hasPermission(context) -> viewModel.setFileAgentEnabled(true)
-                                        else -> {
-                                            pendingFileAgentEnable = true
-                                            requestFileAccess()
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            if (sandboxIsDefault) "沙盒文件夹（默认）" else "沙盒文件夹（自定义）",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        SelectionContainer {
-                            Text(
-                                sandboxRoot.absolutePath,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!fileAccessGranted) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "尚未授予文件访问权限",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = { requestFileAccess() }) { Text("去授权") }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        var sandboxDraft by remember(settings.sandboxPath) {
-                            mutableStateOf(sandboxRoot.absolutePath)
-                        }
-                        OutlinedTextField(
-                            value = sandboxDraft,
-                            onValueChange = { sandboxDraft = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("手动指定沙盒路径") },
-                            placeholder = { Text(SandboxFiles.defaultRoot().absolutePath) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(13.dp),
-                            trailingIcon = {
-                                if (sandboxDraft.trim() != sandboxRoot.absolutePath) {
-                                    TextButton(onClick = {
-                                        val draft = sandboxDraft.trim()
-                                        if (draft.isNotEmpty() && !draft.startsWith("/")) {
-                                            Toast.makeText(
-                                                context,
-                                                "请输入以 / 开头的绝对路径",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            viewModel.setSandboxPath(draft)
-                                            Toast.makeText(
-                                                context,
-                                                if (draft.isEmpty()) "已恢复默认沙盒" else "沙盒路径已更新",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    }) { Text("保存") }
-                                }
-                            }
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        pickSandboxFolder.launch(SandboxFiles.documentUri(sandboxRoot))
-                                    }.onFailure {
-                                        Toast.makeText(
-                                            context,
-                                            "没有可用的文件夹选择器，请手动输入路径",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                },
-                                shape = CircleShape
-                            ) { Text("选择文件夹") }
-                            OutlinedButton(
-                                onClick = {
-                                    if (!SandboxFiles.hasPermission(context)) {
-                                        requestFileAccess()
-                                    } else if (!SandboxFiles.openFolder(context, sandboxRoot)) {
-                                        Toast.makeText(
-                                            context,
-                                            "没有可用的文件管理器，沙盒位于：${sandboxRoot.absolutePath}",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                },
-                                shape = CircleShape
-                            ) { Text("打开文件夹") }
-                        }
-                        if (!sandboxIsDefault) {
-                            TextButton(onClick = { viewModel.setSandboxPath("") }) {
-                                Text("恢复默认沙盒")
-                            }
                         }
                     }
-                }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("截屏") }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.PhotoCamera,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                    SettingsPage.PRESETS -> {
+                        item { SectionLabel("Agent 预设") }
+                        item {
+                            Text(
+                                "预设会在新对话开始时注入一次学段与解答风格提示词；对话开始后不可更改。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "截屏悬浮按钮",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "适合平板：开启后在屏幕上显示可拖动的截屏按钮，单击即可截屏并进入裁剪页。开启时会立即请求一次录屏授权，之后点按钮不再弹窗。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.screenshotEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (!enabled) {
-                                        viewModel.setScreenshotEnabled(false)
-                                        ScreenshotOverlayService.stop(context)
-                                        ScreenCaptureService.disarm(context)
-                                    } else if (Settings.canDrawOverlays(context)) {
-                                        viewModel.setScreenshotEnabled(true)
-                                        ScreenshotOverlayService.start(context)
-                                        ScreenCaptureActivity.requestArm(context)
+                        }
+                        items(settings.presets, key = { "preset_${it.id}" }) { preset ->
+                            val index = settings.presets.indexOfFirst { it.id == preset.id }
+                            PresetRow(
+                                preset = preset,
+                                selecting = selectingPresets,
+                                selected = preset.id in selectedPresetIds,
+                                canMoveUp = index > 0,
+                                canMoveDown = index in 0 until settings.presets.lastIndex,
+                                onMoveUp = { viewModel.movePreset(preset.id, -1) },
+                                onMoveDown = { viewModel.movePreset(preset.id, 1) },
+                                onClick = {
+                                    if (selectingPresets) {
+                                        selectedPresetIds = if (preset.id in selectedPresetIds) {
+                                            selectedPresetIds - preset.id
+                                        } else {
+                                            selectedPresetIds + preset.id
+                                        }
                                     } else {
-                                        Toast.makeText(
-                                            context,
-                                            "请允许 Smath 显示在其他应用上层",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                        runCatching {
-                                            overlayPermissionLauncher.launch(
-                                                Intent(
-                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                                    Uri.parse("package:${context.packageName}")
+                                        editingPresetIsNew = false
+                                        editingPreset = preset
+                                    }
+                                }
+                            )
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = {
+                                    openPresetZip.launch(arrayOf("application/zip", "application/json"))
+                                }, enabled = !presetTransferBusy) {
+                                    Text("导入")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val targets = settings.presets.filter { it.id in selectedPresetIds }
+                                        if (targets.isEmpty()) return@TextButton
+                                        pendingPresetExport = targets
+                                        createPresetZip.launch(PresetTransfer.suggestedZipName())
+                                    },
+                                    enabled = !presetTransferBusy && selectedPresetIds.isNotEmpty()
+                                ) {
+                                    Text(
+                                        if (selectedPresetIds.isEmpty()) {
+                                            "导出所选"
+                                        } else {
+                                            "导出所选 (${selectedPresetIds.size})"
+                                        }
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (selectingPresets) {
+                                    TextButton(onClick = {
+                                        selectedPresetIds = if (selectedPresetIds.size == settings.presets.size) {
+                                            emptySet()
+                                        } else {
+                                            settings.presets.map { it.id }.toSet()
+                                        }
+                                    }) {
+                                        Text(
+                                            if (selectedPresetIds.size == settings.presets.size) {
+                                                "取消全选"
+                                            } else {
+                                                "全选"
+                                            }
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    selectingPresets = !selectingPresets
+                                    selectedPresetIds = if (selectingPresets) {
+                                        settings.presets.map { it.id }.toSet()
+                                    } else {
+                                        emptySet()
+                                    }
+                                }) {
+                                    Text(if (selectingPresets) "完成" else "多选")
+                                }
+                            }
+                        }
+                        item {
+                            TextButton(
+                                onClick = {
+                                    editingPresetIsNew = true
+                                    editingPreset = AgentPreset(
+                                        id = "",
+                                        name = "新预设",
+                                        builtIn = false,
+                                        icon = "custom"
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("新建预设")
+                            }
+                        }
+                        if (presetTransferBusy) {
+                            item { LoadingRow("正在处理预设文件…") }
+                        }
+
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { SectionLabel("全局提示词") }
+                        item {
+                            GlobalPromptCard(
+                                prompt = settings.globalPrompt,
+                                onEdit = { editingGlobalPrompt = true }
+                            )
+                        }
+                    }
+
+                    SettingsPage.SPECIAL_AGENTS -> {
+                        item { SectionLabel("特殊 Agent") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "绘图 Agent",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "让模型用一组绘图命令生成可缩放、可编辑的函数图像。只在新对话开始时注入使用说明。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.drawingAgentEnabled,
+                                            onCheckedChange = viewModel::setDrawingAgentEnabled
+                                        )
+                                    }
+                                    if (settings.drawingAgentEnabled) {
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            "初始视野尺寸",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "画布没有边界，这里只决定第一次打开时的显示范围；坐标可以无限延伸。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(480, 720, 960).forEach { size ->
+                                                FilterChip(
+                                                    selected = settings.drawingCanvasSize == size,
+                                                    onClick = { viewModel.setDrawingCanvasSize(size) },
+                                                    label = { Text("$size px") }
                                                 )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.Calculate,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "计算器 Agent",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "让模型在回答中调用本地计算器，支持复数与常见数值函数，结果显示为可复制的卡片。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.calculatorAgentEnabled,
+                                            onCheckedChange = viewModel::setCalculatorAgentEnabled
+                                        )
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.Functions,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "线性代数计算器 Agent",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "支持行列式、特征多项式、求逆、秩、解方程组、矩阵乘法与符号因式分解，结果以 LaTeX 显示。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.linearAlgebraAgentEnabled,
+                                            onCheckedChange = viewModel::setLinearAlgebraAgentEnabled
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = { showLinalgSample = true },
+                                        shape = CircleShape
+                                    ) { Text("查看工具示例效果") }
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    val leanReady = settings.leanServerUrl.isNotBlank() &&
+                                        settings.leanApiKey.isNotBlank()
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.Science,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "lean 编译 Agent",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "需要lean编译工具：先在电脑上运行 tools/lean_server.py，把地址和 Key 填进来，才允许开启。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.leanAgentEnabled,
+                                            enabled = leanReady,
+                                            onCheckedChange = viewModel::setLeanAgentEnabled
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = settings.leanServerUrl,
+                                        onValueChange = viewModel::setLeanServerUrl,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("服务地址") },
+                                        placeholder = { Text("http://192.168.1.10:8765") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(13.dp)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = settings.leanApiKey,
+                                        onValueChange = viewModel::setLeanApiKey,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("API Key") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        shape = RoundedCornerShape(13.dp)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedButton(
+                                            onClick = viewModel::testLeanConnection,
+                                            enabled = leanReady,
+                                            shape = CircleShape
+                                        ) { Text("测试连接") }
+                                        if (!leanReady) {
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                "需要lean编译工具",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
                                             )
                                         }
                                     }
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                leanDocumentsForExport = false
+                                                showLeanDocuments = true
+                                            },
+                                            shape = CircleShape
+                                        ) { Text("查看请求文档") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                leanDocumentsForExport = true
+                                                showLeanDocuments = true
+                                            },
+                                            shape = CircleShape
+                                        ) { Text("输出请求文档") }
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    // 读取 fileAccessTick，保证授权页返回后重新组合并刷新权限状态。
+                                    val fileAccessGranted = fileAccessTick.let { SandboxFiles.hasPermission(context) }
+                                    val sandboxRoot = SandboxFiles.resolveRoot(settings.sandboxPath)
+                                    val sandboxIsDefault = settings.sandboxPath.isBlank()
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "文件 Agent",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "开启后，模型可以主动列出、读取沙盒文件夹中的文件，并在其中创建、写入和修改文件；无法访问沙盒以外的位置。需要授予文件访问权限。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.fileAgentEnabled,
+                                            onCheckedChange = { enabled ->
+                                                when {
+                                                    !enabled -> viewModel.setFileAgentEnabled(false)
+                                                    SandboxFiles.hasPermission(context) -> viewModel.setFileAgentEnabled(true)
+                                                    else -> {
+                                                        pendingFileAgentEnable = true
+                                                        requestFileAccess()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        if (sandboxIsDefault) "沙盒文件夹（默认）" else "沙盒文件夹（自定义）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    SelectionContainer {
+                                        Text(
+                                            sandboxRoot.absolutePath,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!fileAccessGranted) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "尚未授予文件访问权限",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = { requestFileAccess() }) { Text("去授权") }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    var sandboxDraft by remember(settings.sandboxPath) {
+                                        mutableStateOf(sandboxRoot.absolutePath)
+                                    }
+                                    OutlinedTextField(
+                                        value = sandboxDraft,
+                                        onValueChange = { sandboxDraft = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("手动指定沙盒路径") },
+                                        placeholder = { Text(SandboxFiles.defaultRoot().absolutePath) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(13.dp),
+                                        trailingIcon = {
+                                            if (sandboxDraft.trim() != sandboxRoot.absolutePath) {
+                                                TextButton(onClick = {
+                                                    val draft = sandboxDraft.trim()
+                                                    if (draft.isNotEmpty() && !draft.startsWith("/")) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "请输入以 / 开头的绝对路径",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    } else {
+                                                        viewModel.setSandboxPath(draft)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (draft.isEmpty()) "已恢复默认沙盒" else "沙盒路径已更新",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }) { Text("保存") }
+                                            }
+                                        }
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    pickSandboxFolder.launch(SandboxFiles.documentUri(sandboxRoot))
+                                                }.onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "没有可用的文件夹选择器，请手动输入路径",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            },
+                                            shape = CircleShape
+                                        ) { Text("选择文件夹") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (!SandboxFiles.hasPermission(context)) {
+                                                    requestFileAccess()
+                                                } else if (!SandboxFiles.openFolder(context, sandboxRoot)) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "没有可用的文件管理器，沙盒位于：${sandboxRoot.absolutePath}",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            },
+                                            shape = CircleShape
+                                        ) { Text("打开文件夹") }
+                                    }
+                                    if (!sandboxIsDefault) {
+                                        TextButton(onClick = { viewModel.setSandboxPath("") }) {
+                                            Text("恢复默认沙盒")
+                                        }
+                                    }
                                 }
-                            )
-                        }
-                        if (settings.screenshotEnabled) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "已开启。蓝色“截”按钮可拖动；截屏时会请求一次系统录屏授权。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            }
                         }
                     }
-                }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("对话") }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.ArrowDownward,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "自动跟随输出",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "开启后思考与回答持续输出时页面自动贴到底部；关闭后只有你滑到底或点「到底部」，页面才移动。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                    SettingsPage.CHAT_APPEARANCE -> {
+                        item { SectionLabel("对话") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.ArrowDownward,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "自动跟随输出",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "开启后思考与回答持续输出时页面自动贴到底部；关闭后只有你滑到底或点「到底部」，页面才移动。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.autoFollowStreaming,
+                                            onCheckedChange = viewModel::setAutoFollowStreaming
+                                        )
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.PhotoSizeSelectLarge,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "压缩图片后再上传",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "开启后把图片长边压到 1024、质量 70 再发送，明显减少图片 token；关闭则保留更多细节，消耗更大。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.imageCompressionEnabled,
+                                            onCheckedChange = viewModel::setImageCompressionEnabled
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.autoFollowStreaming,
-                                onCheckedChange = viewModel::setAutoFollowStreaming
-                            )
                         }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.PhotoSizeSelectLarge,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "压缩图片后再上传",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "开启后把图片长边压到 1024、质量 70 再发送，明显减少图片 token；关闭则保留更多细节，消耗更大。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { SectionLabel("外观与排版") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(
+                                        "外观",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        DarkModeChip(
+                                            text = "跟随系统",
+                                            icon = Icons.Rounded.SettingsBrightness,
+                                            selected = settings.darkMode == "system",
+                                            onClick = { viewModel.setDarkMode("system") }
+                                        )
+                                        DarkModeChip(
+                                            text = "浅色",
+                                            icon = Icons.Rounded.LightMode,
+                                            selected = settings.darkMode == "light",
+                                            onClick = { viewModel.setDarkMode("light") }
+                                        )
+                                        DarkModeChip(
+                                            text = "深色",
+                                            icon = Icons.Rounded.DarkMode,
+                                            selected = settings.darkMode == "dark",
+                                            onClick = { viewModel.setDarkMode("dark") }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(18.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.FormatSize,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            "字体大小",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${(settings.chatFontScale * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Text(
+                                        "调节对话中提问与回答的正文大小，标题、公式与代码一起缩放。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("A", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Slider(
+                                            value = settings.chatFontScale,
+                                            onValueChange = viewModel::setChatFontScale,
+                                            valueRange = 0.8f..1.6f,
+                                            steps = 7,
+                                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                        )
+                                        Text("A", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        "预览：设 f(x) = x²，则导数 f′(x) = 2x。",
+                                        fontSize = (16f * settings.chatFontScale).sp,
+                                        lineHeight = (25f * settings.chatFontScale).sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (settings.chatFontScale != 1f) {
+                                        TextButton(onClick = { viewModel.setChatFontScale(1f) }) {
+                                            Text("恢复标准大小")
+                                        }
+                                    }
+                                    Spacer(Modifier.height(18.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(14.dp))
+                                    Text(
+                                        "会话列表默认方式",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        "文件夹可手动整理或让 AI 整理；日期模式按 Windows 风格分组。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        DarkModeChip(
+                                            text = "文件夹",
+                                            icon = Icons.Rounded.Folder,
+                                            selected = settings.listMode == ListMode.FOLDERS,
+                                            onClick = { viewModel.setListMode(ListMode.FOLDERS) }
+                                        )
+                                        DarkModeChip(
+                                            text = "按日期",
+                                            icon = Icons.Rounded.Language,
+                                            selected = settings.listMode == ListMode.DATE,
+                                            onClick = { viewModel.setListMode(ListMode.DATE) }
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = settings.imageCompressionEnabled,
-                                onCheckedChange = viewModel::setImageCompressionEnabled
-                            )
+                        }
+
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { SectionLabel("截屏") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Rounded.PhotoCamera,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "截屏悬浮按钮",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "适合平板：开启后在屏幕上显示可拖动的截屏按钮，单击即可截屏并进入裁剪页。开启时会立即请求一次录屏授权，之后点按钮不再弹窗。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = settings.screenshotEnabled,
+                                            onCheckedChange = { enabled ->
+                                                if (!enabled) {
+                                                    viewModel.setScreenshotEnabled(false)
+                                                    ScreenshotOverlayService.stop(context)
+                                                    ScreenCaptureService.disarm(context)
+                                                } else if (Settings.canDrawOverlays(context)) {
+                                                    viewModel.setScreenshotEnabled(true)
+                                                    ScreenshotOverlayService.start(context)
+                                                    ScreenCaptureActivity.requestArm(context)
+                                                } else {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "请允许 Smath 显示在其他应用上层",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                    runCatching {
+                                                        overlayPermissionLauncher.launch(
+                                                            Intent(
+                                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                                Uri.parse("package:${context.packageName}")
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (settings.screenshotEnabled) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            "已开启。蓝色“截”按钮可拖动；截屏时会请求一次系统录屏授权。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("对话与外观") }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "外观",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DarkModeChip(
-                                text = "跟随系统",
-                                icon = Icons.Rounded.SettingsBrightness,
-                                selected = settings.darkMode == "system",
-                                onClick = { viewModel.setDarkMode("system") }
-                            )
-                            DarkModeChip(
-                                text = "浅色",
-                                icon = Icons.Rounded.LightMode,
-                                selected = settings.darkMode == "light",
-                                onClick = { viewModel.setDarkMode("light") }
-                            )
-                            DarkModeChip(
-                                text = "深色",
-                                icon = Icons.Rounded.DarkMode,
-                                selected = settings.darkMode == "dark",
-                                onClick = { viewModel.setDarkMode("dark") }
-                            )
+                    SettingsPage.SYSTEM -> {
+                        item { SectionLabel("Token 消耗") }
+                        item {
+                            TokenUsageCard(usage = data.usage, onClear = { confirmingClearUsage = true })
                         }
-                        Spacer(Modifier.height(18.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.FormatSize,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                "字体大小",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                "${(settings.chatFontScale * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Text(
-                            "调节对话中提问与回答的正文大小，标题、公式与代码一起缩放。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("A", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Slider(
-                                value = settings.chatFontScale,
-                                onValueChange = viewModel::setChatFontScale,
-                                valueRange = 0.8f..1.6f,
-                                steps = 7,
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                            )
-                            Text("A", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(
-                            "预览：设 f(x) = x²，则导数 f′(x) = 2x。",
-                            fontSize = (16f * settings.chatFontScale).sp,
-                            lineHeight = (25f * settings.chatFontScale).sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (settings.chatFontScale != 1f) {
-                            TextButton(onClick = { viewModel.setChatFontScale(1f) }) {
-                                Text("恢复标准大小")
-                            }
-                        }
-                        Spacer(Modifier.height(18.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "会话列表默认方式",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            "文件夹可手动整理或让 AI 整理；日期模式按 Windows 风格分组。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DarkModeChip(
-                                text = "文件夹",
-                                icon = Icons.Rounded.Folder,
-                                selected = settings.listMode == ListMode.FOLDERS,
-                                onClick = { viewModel.setListMode(ListMode.FOLDERS) }
-                            )
-                            DarkModeChip(
-                                text = "按日期",
-                                icon = Icons.Rounded.Language,
-                                selected = settings.listMode == ListMode.DATE,
-                                onClick = { viewModel.setListMode(ListMode.DATE) }
-                            )
-                        }
-                    }
-                }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("Token 消耗") }
-            item {
-                TokenUsageCard(usage = data.usage, onClear = { confirmingClearUsage = true })
-            }
-
-            item {
-                if (confirmingClearUsage) {
-                    SmathConfirmDialog(
-                        title = "清空用量统计？",
-                        message = "会把所有服务商与模型的累计 token、缓存命中记录一起清零，无法恢复。",
-                        confirmLabel = "清空",
-                        destructive = true,
-                        onDismiss = { confirmingClearUsage = false },
-                        onConfirm = {
-                            confirmingClearUsage = false
-                            viewModel.clearTokenUsage()
-                        }
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("检查更新") }
-            item {
-                UpdateCard(
-                    currentVersion = remember {
-                        runCatching {
-                            context.packageManager
-                                .getPackageInfo(context.packageName, 0)
-                                .versionName
-                        }.getOrNull() ?: ""
-                    },
-                    source = settings.updateSource,
-                    onSourceChange = viewModel::setUpdateSource,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            item { Spacer(Modifier.height(12.dp)) }
-            item { SectionLabel("关于") }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SmathLogo(size = 38)
-                            Spacer(Modifier.width(11.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "Smath",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    "Android 原生 · Kotlin / Compose",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        item {
+                            if (confirmingClearUsage) {
+                                SmathConfirmDialog(
+                                    title = "清空用量统计？",
+                                    message = "会把所有服务商与模型的累计 token、缓存命中记录一起清零，无法恢复。",
+                                    confirmLabel = "清空",
+                                    destructive = true,
+                                    onDismiss = { confirmingClearUsage = false },
+                                    onConfirm = {
+                                        confirmingClearUsage = false
+                                        viewModel.clearTokenUsage()
+                                    }
                                 )
                             }
-                            Text(
-                                remember {
-                                    runCatching {
-                                        context.packageManager
-                                            .getPackageInfo(context.packageName, 0)
-                                            .versionName
-                                    }.getOrNull() ?: ""
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { SectionLabel("检查更新") }
+                        item {
+                            UpdateCard(
+                                currentVersion = appVersion,
+                                source = settings.updateSource,
+                                onSourceChange = viewModel::setUpdateSource,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            "仅支持文字对话与图片输入。回答由所选模型生成，AI 整理只会读取会话标题和更新时间，不会上传完整聊天内容。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { SectionLabel("关于") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        SmathLogo(size = 38)
+                                        Spacer(Modifier.width(11.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "Smath",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                "Android 原生 · Kotlin / Compose",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            appVersion,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        "支持文字、图片与文件上传对话。回答由所选模型生成，AI 整理只会读取会话标题和更新时间，不会上传完整聊天内容。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1894,13 +2001,73 @@ private fun ProviderCard(
 }
 
 @Composable
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SearchSettingsCard(
     searchApiKey: String,
     searchCount: Int,
     webSearchByDefault: Boolean,
+    showSearchCitations: Boolean,
     onSearchKeyChange: (String) -> Unit,
     onSearchCountChange: (Int) -> Unit,
-    onToggleDefault: (Boolean) -> Unit
+    onToggleDefault: (Boolean) -> Unit,
+    onToggleShowCitations: (Boolean) -> Unit
 ) {
     var reveal by remember { mutableStateOf(false) }
     SettingsCard {
@@ -2025,6 +2192,21 @@ private fun SearchSettingsCard(
                     )
                 }
                 Switch(checked = webSearchByDefault, onCheckedChange = onToggleDefault)
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("显示搜索来源", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "关闭后不展示回答底部的参考来源卡片，也不要求模型在正文中标注来源编号",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = showSearchCitations, onCheckedChange = onToggleShowCitations)
             }
         }
     }

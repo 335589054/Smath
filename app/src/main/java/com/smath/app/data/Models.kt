@@ -169,9 +169,12 @@ data class AppSettings(
     /** 文件 Agent：允许模型列出、读取、写入与修改沙盒文件夹中的文件。 */
     val fileAgentEnabled: Boolean = false,
     /** 沙盒文件夹的绝对路径；空字符串表示默认沙盒 Documents/Smath。 */
-    val sandboxPath: String = ""
+    val sandboxPath: String = "",
+    /** 联网搜索结果是否展示来源卡片与引用编号；可空以兼容旧存档，默认开启。 */
+    val showSearchCitations: Boolean? = true
 ) {
     val thinking: ThinkingLevel get() = thinkingLevel ?: ThinkingLevel.MEDIUM
+    val displaySearchCitations: Boolean get() = showSearchCitations ?: true
 }
 
 data class Citation(
@@ -228,6 +231,15 @@ data class TurnStatistics(
     val cacheRate: Float get() = if (promptTokens <= 0) 0f else cachedTokens.toFloat() / promptTokens
 }
 
+data class AttachedFile(
+    val id: String = "",
+    val name: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val content: String = "",
+    val truncated: Boolean = false
+)
+
 data class ChatMessage(
     val id: String,
     val role: String,
@@ -235,6 +247,8 @@ data class ChatMessage(
     val reasoning: String = "",
     val thinkingMs: Long = 0,
     val imagePaths: List<String> = emptyList(),
+    /** 用户通过系统文件选择器上传的文档附件。旧数据没有这个字段。 */
+    val attachedFiles: List<AttachedFile>? = emptyList(),
     val citations: List<Citation> = emptyList(),
     val error: ApiErrorInfo? = null,
     val notice: String? = null,
@@ -252,6 +266,7 @@ data class ChatMessage(
     val isUser: Boolean get() = role == "user"
     val isAssistant: Boolean get() = role == "assistant"
     val contexts: List<ContextReference> get() = contextRefs.orEmpty()
+    val files: List<AttachedFile> get() = attachedFiles.orEmpty()
 }
 
 /**

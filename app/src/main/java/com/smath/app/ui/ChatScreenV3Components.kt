@@ -67,11 +67,13 @@ import com.smath.app.agent.evalMath
 import com.smath.app.agent.parsePaint
 import com.smath.app.data.AgentPreset
 import com.smath.app.data.ApiErrorInfo
+import com.smath.app.data.AttachedFile
 import com.smath.app.data.ChatMessage
 import com.smath.app.data.Citation
 import com.smath.app.data.ContextReference
 import com.smath.app.data.ToolCallRecord
 import com.smath.app.data.TurnStatistics
+import com.smath.app.util.FileAttachmentUtils
 import com.smath.app.util.TimeUtils
 import java.io.File
 import java.util.Locale
@@ -348,6 +350,7 @@ internal fun V3UserMessage(
     canEdit: Boolean,
     onEdit: () -> Unit,
     onImageClick: (String) -> Unit,
+    onFileClick: (AttachedFile) -> Unit = {},
     fontScale: Float = 1f
 ) {
     val context = LocalContext.current
@@ -391,6 +394,17 @@ internal fun V3UserMessage(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { onImageClick(path) }
                         )
+                    }
+                }
+            }
+            if (message.files.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    reverseLayout = true,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    itemsIndexed(message.files, key = { index, file -> "${message.id}-file-$index-${file.id}" }) { _, file ->
+                        V3FileChip(file = file, onClick = { onFileClick(file) })
                     }
                 }
             }
@@ -443,6 +457,7 @@ internal fun V3AssistantMessage(
     onToggleThinking: () -> Unit,
     heights: MutableMap<String, Int>,
     onSegmentHeight: (String, Int) -> Unit,
+    showSearchCitations: Boolean = true,
     canRetry: Boolean,
     onRetry: () -> Unit,
     canRegenerate: Boolean,
@@ -495,7 +510,7 @@ internal fun V3AssistantMessage(
                 fontScale = fontScale
             )
         }
-        if (message.citations.isNotEmpty()) {
+        if (showSearchCitations && message.citations.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             V3Citations(message.citations)
         }
@@ -1419,6 +1434,10 @@ internal fun V3Composer(
     onRemoveImage: (String) -> Unit,
     onPreviewImage: (String) -> Unit,
     onAddImage: () -> Unit,
+    files: List<AttachedFile> = emptyList(),
+    onRemoveFile: (AttachedFile) -> Unit = {},
+    onPreviewFile: (AttachedFile) -> Unit = {},
+    pickingFiles: Boolean = false,
     contexts: List<ContextReference>,
     onRemoveContext: (ContextReference) -> Unit,
     onAddContext: () -> Unit,
@@ -1526,6 +1545,38 @@ internal fun V3Composer(
                         }
                     }
                 }
+                if (files.isNotEmpty() || pickingFiles) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        items(files, key = { it.id }) { file ->
+                            V3FileChip(
+                                file = file,
+                                onClick = { onPreviewFile(file) },
+                                onRemove = { onRemoveFile(file) }
+                            )
+                        }
+                        if (pickingFiles) {
+                            item(key = "picking-files") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp)
+                                        Spacer(Modifier.width(7.dp))
+                                        Text("正在读取文件…", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 BasicTextField(
                     value = input,
                     onValueChange = onInputChange,
@@ -1570,7 +1621,7 @@ internal fun V3Composer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onAddImage, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.AddPhotoAlternate, "添加图片", modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.AddCircleOutline, "添加图片或文件", modifier = Modifier.size(21.dp))
                         }
                         IconButton(
                             onClick = if (branchMode) onOpenGraph else onAddContext,
@@ -1609,7 +1660,7 @@ internal fun V3Composer(
                         }
                     }
                     Spacer(Modifier.width(7.dp))
-                    val enabled = input.isNotBlank() || images.isNotEmpty()
+                    val enabled = input.isNotBlank() || images.isNotEmpty() || files.isNotEmpty()
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -1914,43 +1965,228 @@ internal fun V3ConversationJumpSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun V3AttachmentSheet(onDismiss: () -> Unit, onCamera: () -> Unit, onGallery: () -> Unit) {
+internal fun V3AttachmentSheet(
+    onDismiss: () -> Unit,
+    onCamera: () -> Unit,
+    onGallery: () -> Unit,
+    onFile: () -> Unit
+) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(bottom = 18.dp)
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(bottom = 20.dp)
         ) {
-            Text("添加图片", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("添加附件", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                "拍照或选择后先进入裁剪，默认保留完整图片",
+                "拍照、相册选图，或打开系统文件选择器上传文档",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 3.dp, bottom = 10.dp)
+                modifier = Modifier.padding(top = 3.dp, bottom = 14.dp)
             )
-            V3AttachmentRow(Icons.Rounded.PhotoCamera, "拍照", "使用相机拍摄，然后裁剪", onCamera)
-            V3AttachmentRow(Icons.Rounded.Image, "从相册选择", "选择已有图片，然后裁剪", onGallery)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                V3AttachmentTile(
+                    icon = Icons.Rounded.PhotoCamera,
+                    title = "拍照",
+                    subtitle = "拍摄并裁剪",
+                    modifier = Modifier.weight(1f),
+                    onClick = onCamera
+                )
+                V3AttachmentTile(
+                    icon = Icons.Rounded.Image,
+                    title = "相册",
+                    subtitle = "选择图片",
+                    modifier = Modifier.weight(1f),
+                    onClick = onGallery
+                )
+                V3AttachmentTile(
+                    icon = Icons.Rounded.UploadFile,
+                    title = "文件",
+                    subtitle = "系统选择器",
+                    modifier = Modifier.weight(1f),
+                    onClick = onFile
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun V3AttachmentRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun V3AttachmentTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(13.dp))
-        Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun V3FileChip(
+    file: AttachedFile,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(min = 128.dp, max = 230.dp)
+                .padding(start = 8.dp, end = if (onRemove != null) 4.dp else 10.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = FileAttachmentUtils.badgeLabel(file.name),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = FileAttachmentUtils.formatSize(file.sizeBytes) +
+                        if (file.truncated) " · 已截断" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            if (onRemove != null) {
+                IconButton(onClick = onRemove, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, "移除文件", modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun V3FilePreviewDialog(file: AttachedFile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 28.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp
+        ) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = FileAttachmentUtils.badgeLabel(file.name),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = file.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${FileAttachmentUtils.formatSize(file.sizeBytes)} · ${file.content.length} 字符" +
+                                if (file.truncated) "（已截断）" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { copyChatText(context, file.content) }) {
+                        Icon(Icons.Rounded.ContentCopy, "复制文件内容", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, "关闭")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = file.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 440.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -2000,7 +2236,13 @@ internal fun V3ExportProgressDialog() {
 
 private fun v3JumpSnippet(message: ChatMessage): String {
     val raw = message.content.ifBlank {
-        message.reasoning.ifBlank { if (message.imagePaths.isNotEmpty()) "图片消息" else "（无内容）" }
+        message.reasoning.ifBlank {
+            when {
+                message.files.isNotEmpty() -> "文件：${message.files.joinToString("、") { it.name }}"
+                message.imagePaths.isNotEmpty() -> "图片消息"
+                else -> "（无内容）"
+            }
+        }
     }
     return raw.lineSequence()
         .map { it.trim().trimStart('#', '>', '*', '-', ' ') }

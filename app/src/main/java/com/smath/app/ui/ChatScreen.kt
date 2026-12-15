@@ -26,16 +26,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smath.app.data.AgentPreset
+import com.smath.app.data.AttachedFile
 import com.smath.app.data.BranchNode
 import com.smath.app.data.ContextReference
 import com.smath.app.data.Conversation
 import com.smath.app.data.contextWindowFor
 import com.smath.app.data.providerKindColor
 import com.smath.app.export.ConversationExport
+import com.smath.app.util.FileAttachmentUtils
 import com.smath.app.util.ImageUtils
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val V3_PENDING_NODE_ID = "pending-edit-node"
 
@@ -67,6 +71,7 @@ fun ChatScreen(
 
     var input by remember(active?.id) { mutableStateOf("") }
     var draftImages by remember(active?.id) { mutableStateOf(emptyList<String>()) }
+    var draftFiles by remember(active?.id) { mutableStateOf(emptyList<AttachedFile>()) }
     var draftContexts by remember(active?.id) { mutableStateOf(emptyList<ContextReference>()) }
     val thinkingStates = remember(active?.id) { mutableStateMapOf<String, Boolean>() }
     val markdownHeights = remember(active?.id) { mutableStateMapOf<String, Int>() }
@@ -81,6 +86,8 @@ fun ChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<String?>(null) }
+    var previewFile by remember { mutableStateOf<AttachedFile?>(null) }
+    var pickingFiles by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf("") }
@@ -131,6 +138,54 @@ fun ChatScreen(
                 Toast.makeText(context, "无法读取这张图片", Toast.LENGTH_SHORT).show()
             } else {
                 onRequestCrop(path) { cropped -> draftImages = draftImages + cropped }
+            }
+        }
+    }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            pickingFiles = true
+            try {
+                val outcomes = withContext(Dispatchers.IO) {
+                    uris.map { uri -> FileAttachmentUtils.readPickedUri(context, uri) }
+                }
+                val newImages = mutableListOf<String>()
+                val newFiles = mutableListOf<AttachedFile>()
+                val notices = mutableListOf<String>()
+                val warnings = mutableListOf<String>()
+                var remainingDocs = (FileAttachmentUtils.MAX_FILES_PER_MESSAGE - draftFiles.size).coerceAtLeast(0)
+                outcomes.forEach { outcome ->
+                    when (outcome) {
+                        is FileAttachmentUtils.PickOutcome.Image -> newImages += outcome.path
+                        is FileAttachmentUtils.PickOutcome.PdfImages -> {
+                            newImages += outcome.paths
+                            notices += if (outcome.truncated) {
+                                "PDF「${outcome.name}」共 ${outcome.totalPages} 页，已拆解前 ${outcome.paths.size} 页为图片"
+                            } else {
+                                "已将 PDF「${outcome.name}」拆解为 ${outcome.paths.size} 页图片"
+                            }
+                        }
+                        is FileAttachmentUtils.PickOutcome.Document -> {
+                            if (remainingDocs > 0) {
+                                newFiles += outcome.file
+                                remainingDocs--
+                            } else {
+                                warnings += "单条消息最多附加 ${FileAttachmentUtils.MAX_FILES_PER_MESSAGE} 个文件"
+                            }
+                        }
+                        is FileAttachmentUtils.PickOutcome.Unsupported -> {
+                            warnings += "${outcome.name}：${outcome.reason}"
+                        }
+                    }
+                }
+                if (newImages.isNotEmpty()) draftImages = draftImages + newImages
+                if (newFiles.isNotEmpty()) draftFiles = draftFiles + newFiles
+                val feedback = (warnings.distinct() + notices).take(2)
+                if (feedback.isNotEmpty()) {
+                    Toast.makeText(context, feedback.joinToString("\n"), Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                pickingFiles = false
             }
         }
     }
@@ -186,6 +241,13 @@ fun ChatScreen(
             pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         } catch (t: Throwable) {
             Toast.makeText(context, "无法打开相册：${t.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val launchFilePicker: () -> Unit = {
+        try {
+            pickFiles.launch(arrayOf("*/*"))
+        } catch (t: Throwable) {
+            Toast.makeText(context, "无法打开文件选择器：${t.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -265,6 +327,7 @@ fun ChatScreen(
             drawingCanvasSize = settings.drawingCanvasSize,
             fontScale = settings.chatFontScale,
             autoFollowStreaming = settings.autoFollowStreaming,
+            showSearchCitations = settings.displaySearchCitations,
             thinkingStates = thinkingStates,
             heights = markdownHeights,
             heightRevision = heightRevision,
@@ -275,6 +338,7 @@ fun ChatScreen(
                 editDraft = message.content
             },
             onImageClick = { previewImage = it },
+            onFileClick = { previewFile = it },
             onRetry = {
                 scrollController.requestStick()
                 viewModel.retryLast()
@@ -320,6 +384,10 @@ fun ChatScreen(
                     onRemoveImage = { path -> draftImages = draftImages - path },
                     onPreviewImage = { previewImage = it },
                     onAddImage = { showAttachSheet = true },
+                    files = draftFiles,
+                    onRemoveFile = { file -> draftFiles = draftFiles.filterNot { it.id == file.id } },
+                    onPreviewFile = { previewFile = it },
+                    pickingFiles = pickingFiles,
                     contexts = draftContexts,
                     onRemoveContext = { ref -> draftContexts = draftContexts.filterNot { it.id == ref.id } },
                     onAddContext = { showContextSheet = true },
@@ -345,10 +413,11 @@ fun ChatScreen(
                     contextWindow = contextWindow,
                     onSend = {
                         val text = input.trim()
-                        if ((text.isNotEmpty() || draftImages.isNotEmpty()) && streaming == null) {
-                            viewModel.send(text, draftImages, draftContexts)
+                        if ((text.isNotEmpty() || draftImages.isNotEmpty() || draftFiles.isNotEmpty()) && streaming == null) {
+                            viewModel.send(text, draftImages, draftContexts, draftFiles)
                             input = ""
                             draftImages = emptyList()
+                            draftFiles = emptyList()
                             draftContexts = emptyList()
                             keyboard?.hide()
                             scrollController.requestStick()
@@ -524,10 +593,15 @@ fun ChatScreen(
             onGallery = {
                 showAttachSheet = false
                 launchPicker()
+            },
+            onFile = {
+                showAttachSheet = false
+                launchFilePicker()
             }
         )
     }
 
     previewImage?.let { path -> V3ImagePreviewDialog(path = path, onDismiss = { previewImage = null }) }
+    previewFile?.let { file -> V3FilePreviewDialog(file = file, onDismiss = { previewFile = null }) }
     if (exporting) V3ExportProgressDialog()
 }
