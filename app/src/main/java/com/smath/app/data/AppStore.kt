@@ -63,6 +63,7 @@ class AppStore(private val context: Context) {
             .filterNot { it.id == "apigoto" }
             .filterNot { it.id == "chatgpt" && it.apiKey.isBlank() }
             .filterNot { isLegacyBuiltInOpenAiProvider(it) }
+            .map { it.copy(modelContextLengths = it.modelContextLengths.orEmpty()) }
             .ifEmpty { defaultProviders() }
         settings = if (settings.activeProviderId == "apigoto") {
             settings.copy(
@@ -120,7 +121,8 @@ class AppStore(private val context: Context) {
                         toolTrace = message.toolTrace.orEmpty()
                     )
                 },
-                lastTurnStats = conversation.lastTurnStats ?: TurnStatistics()
+                lastTurnStats = conversation.lastTurnStats ?: TurnStatistics(),
+                compressedSummary = (conversation.compressedSummary as String?).orEmpty()
             )
         }
         return data.copy(settings = settings, conversations = conversations)

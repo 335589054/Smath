@@ -44,8 +44,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
@@ -113,12 +115,17 @@ import com.smath.app.agent.SandboxFiles
 import com.smath.app.api.ProviderModelsApi
 import com.smath.app.data.AgentPreset
 import com.smath.app.data.BASE_AGENT_PROMPT
+import com.smath.app.data.Conversation
 import com.smath.app.data.ListMode
+import com.smath.app.data.MODEL_CONTEXT_OPTIONS
 import com.smath.app.data.ProviderConfig
 import com.smath.app.data.PresetTransfer
 import com.smath.app.data.TokenUsage
+import com.smath.app.data.contextWindowFor
+import com.smath.app.data.contextWindowLabel
 import com.smath.app.agent.LinearAlgebraTool
 import com.smath.app.data.providerKindColor
+import com.smath.app.export.ConversationExport
 import com.smath.app.screenshot.ScreenCaptureActivity
 import com.smath.app.screenshot.ScreenCaptureService
 import com.smath.app.screenshot.ScreenshotOverlayService
@@ -134,7 +141,8 @@ private enum class SettingsPage(val title: String, val subtitle: String) {
     PRESETS("Agent 预设与提示词", "对话预设、导入导出与全局提示词"),
     SPECIAL_AGENTS("特殊 Agent", "绘图、计算器、线代、Lean 与文件 Agent"),
     CHAT_APPEARANCE("对话与外观", "主题、字号、自动跟随、图片压缩与截屏"),
-    SYSTEM("用量、更新与关于", "Token 统计、版本检查与应用信息")
+    DATA_MANAGEMENT("数据管理", "导出会话、全量备份与 Token 用量"),
+    SYSTEM("更新与关于", "版本检查与应用信息")
 }
 
 @Composable
@@ -144,6 +152,7 @@ fun SettingsScreen(
     onClose: () -> Unit
 ) {
     val data by viewModel.data.collectAsStateWithLifecycle()
+    val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val settings = data.settings
     var currentPage by remember { mutableStateOf(SettingsPage.ROOT) }
     var expandedProviderId by remember { mutableStateOf(settings.activeProviderId) }
@@ -156,12 +165,50 @@ fun SettingsScreen(
     var showAddProvider by remember { mutableStateOf(false) }
     var presetTransferBusy by remember { mutableStateOf(false) }
     var pendingPresetExport by remember { mutableStateOf<List<AgentPreset>>(emptyList()) }
+    var exporting by remember { mutableStateOf(false) }
+    var pendingExportKind by remember { mutableStateOf<String?>(null) }
+    var exportTarget by remember { mutableStateOf<Conversation?>(null) }
     var showLinalgSample by remember { mutableStateOf(false) }
     var showLeanDocuments by remember { mutableStateOf(false) }
     var leanDocumentsForExport by remember { mutableStateOf(false) }
     var confirmingClearUsage by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    fun runExport(uri: Uri?) {
+        val conversation = exportTarget
+        val requested = pendingExportKind
+        exportTarget = null
+        pendingExportKind = null
+        if (uri == null || requested == null) return
+        scope.launch {
+            exporting = true
+            try {
+                when (requested) {
+                    "markdown" -> {
+                        val target = conversation ?: return@launch
+                        ConversationExport.writeMarkdown(context, uri, target)
+                        Toast.makeText(context, "已导出 Markdown", Toast.LENGTH_SHORT).show()
+                    }
+                    "zip" -> {
+                        val count = ConversationExport.writeAllZip(context, uri, viewModel.data.value)
+                        Toast.makeText(context, "已导出 $count 个对话", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (t: Throwable) {
+                Toast.makeText(context, "导出失败：${t.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
+    val createMarkdownExport = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri -> runExport(uri) }
+    val createZipExport = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> runExport(uri) }
 
     val createPresetZip = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -426,9 +473,17 @@ fun SettingsScreen(
                         item { SectionLabel("系统与数据") }
                         item {
                             SettingsCategoryRow(
+                                icon = Icons.Rounded.FolderZip,
+                                title = "数据管理",
+                                summary = "${data.conversations.size} 个对话 · 导出会话与 Token 统计（${formatTokensM(totalTokens)}）",
+                                onClick = { currentPage = SettingsPage.DATA_MANAGEMENT }
+                            )
+                        }
+                        item {
+                            SettingsCategoryRow(
                                 icon = Icons.Rounded.Info,
-                                title = "用量、更新与关于",
-                                summary = "v${appVersion.ifBlank { "-" }} · 累计 ${formatTokensM(totalTokens)} tokens",
+                                title = "更新与关于",
+                                summary = "v${appVersion.ifBlank { "-" }} · 检查更新与应用信息",
                                 onClick = { currentPage = SettingsPage.SYSTEM }
                             )
                         }
@@ -1230,7 +1285,126 @@ fun SettingsScreen(
                         }
                     }
 
-                    SettingsPage.SYSTEM -> {
+                    SettingsPage.DATA_MANAGEMENT -> {
+                        val exportableConversation = activeConversation?.takeIf { it.messages.isNotEmpty() }
+                        item { SectionLabel("导出会话") }
+                        item {
+                            SettingsCard {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = exportableConversation != null && !exporting) {
+                                                val conv = exportableConversation ?: return@clickable
+                                                pendingExportKind = "markdown"
+                                                exportTarget = conv
+                                                createMarkdownExport.launch(ConversationExport.suggestedMarkdownName(conv))
+                                            }
+                                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Description,
+                                            contentDescription = null,
+                                            tint = if (exportableConversation != null) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "导出当前对话为 Markdown",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (exportableConversation != null) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                }
+                                            )
+                                            Text(
+                                                exportableConversation?.title?.ifBlank { "当前对话" }
+                                                    ?: "当前没有可导出的对话",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = data.conversations.isNotEmpty() && !exporting) {
+                                                pendingExportKind = "zip"
+                                                exportTarget = null
+                                                createZipExport.launch(ConversationExport.suggestedZipName())
+                                            }
+                                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.FolderZip,
+                                            contentDescription = null,
+                                            tint = if (data.conversations.isNotEmpty()) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "导出全部对话（ZIP）",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (data.conversations.isNotEmpty()) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                }
+                                            )
+                                            Text(
+                                                "共 ${data.conversations.size} 个对话（含图片与完整记录）",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    if (exporting) {
+                                        Spacer(Modifier.height(6.dp))
+                                        LoadingRow("正在导出，请稍候…")
+                                    }
+                                }
+                            }
+                        }
+
+                        item { Spacer(Modifier.height(12.dp)) }
                         item { SectionLabel("Token 消耗") }
                         item {
                             TokenUsageCard(usage = data.usage, onClear = { confirmingClearUsage = true })
@@ -1251,8 +1425,9 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
 
-                        item { Spacer(Modifier.height(12.dp)) }
+                    SettingsPage.SYSTEM -> {
                         item { SectionLabel("检查更新") }
                         item {
                             UpdateCard(
@@ -1876,56 +2051,124 @@ private fun ProviderCard(
                     if (models.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "选择模型",
+                            "选择模型与上下文长度",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "接近所选上下文长度（85%）时自动压缩（非分支对话）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
                         Spacer(Modifier.height(4.dp))
                         models.forEach { model ->
                             val chosen = active && activeModel == model
-                            Row(
+                            val effectiveCtx = contextWindowFor(model, provider)
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectModel(model) }
-                                    .padding(vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(vertical = 4.dp)
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(17.dp)
-                                        .background(
-                                            if (chosen) MaterialTheme.colorScheme.primary
-                                            else Color.Transparent,
-                                            CircleShape
-                                        )
-                                        .then(
-                                            if (!chosen) Modifier.border(
-                                                1.5.dp,
-                                                MaterialTheme.colorScheme.outline,
-                                                CircleShape
-                                            ) else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .clickable { onSelectModel(model) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (chosen) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(11.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimary
-                                        )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .background(
+                                                if (chosen) MaterialTheme.colorScheme.primary
+                                                else Color.Transparent,
+                                                CircleShape
+                                            )
+                                            .then(
+                                                if (!chosen) Modifier.border(
+                                                    1.5.dp,
+                                                    MaterialTheme.colorScheme.outline,
+                                                    CircleShape
+                                                ) else Modifier
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (chosen) {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(11.dp),
+                                                tint = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(
+                                        model,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (chosen) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        contextWindowLabel(effectiveCtx),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.padding(start = 26.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "上下文",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    MODEL_CONTEXT_OPTIONS.forEach { (tokens, label) ->
+                                        val selectedCtx = effectiveCtx == tokens
+                                        Surface(
+                                            onClick = {
+                                                onUpdate(
+                                                    provider.copy(
+                                                        modelContextLengths = provider.contextLengths + (model to tokens)
+                                                    )
+                                                )
+                                            },
+                                            shape = CircleShape,
+                                            color = if (selectedCtx) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                if (selectedCtx) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                }
+                                            )
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selectedCtx) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedCtx) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
-                                Spacer(Modifier.width(9.dp))
-                                Text(
-                                    model,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (chosen) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }

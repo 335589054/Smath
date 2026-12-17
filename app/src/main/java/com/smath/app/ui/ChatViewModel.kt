@@ -32,6 +32,7 @@ import com.smath.app.data.ThinkingLevel
 import com.smath.app.data.TokenUsage
 import com.smath.app.data.TurnStatistics
 import com.smath.app.data.buildSystemPrompt
+import com.smath.app.data.contextWindowFor
 import com.smath.app.data.defaultSettings
 import com.smath.app.data.migrateSystemPromptToNative
 import com.smath.app.service.GenerationService
@@ -119,6 +120,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+
+    private val _compressing = MutableStateFlow(false)
+    val compressing: StateFlow<Boolean> = _compressing.asStateFlow()
 
     private val saveRequests = Channel<Unit>(Channel.CONFLATED)
     private var generationJob: Job? = null
@@ -508,10 +512,82 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val sourceMessages = if (conversation.complexBranching) {
                     branchHistory(conversation, branchParents)
                 } else conversation.messages
-                val history = sourceMessages.filter {
+                val fullHistory = sourceMessages.filter {
                     !it.internal && (it.role == "user" ||
                         (it.role == "assistant" && it.error == null && it.content.isNotBlank()))
                 }
+                val nativeSystemPrompt = migrateSystemPromptToNative(
+                    systemPrompt = conversation.systemPrompt,
+                    drawingEnabled = settings.drawingAgentEnabled,
+                    calculatorEnabled = settings.calculatorAgentEnabled,
+                    linearAlgebraEnabled = settings.linearAlgebraAgentEnabled,
+                    leanEnabled = settings.leanAgentEnabled,
+                    fileEnabled = settings.fileAgentEnabled
+                )
+
+                var activeSummary = ""
+                var history = fullHistory
+                var autoCompressedNotice: String? = null
+                if (!conversation.complexBranching) {
+                    val (existingSummary, activeWindow) = activeWindowMessages(conversation, fullHistory)
+                    activeSummary = existingSummary
+                    history = activeWindow
+                    val contextWindow = contextWindowFor(model, provider)
+                    val threshold = (contextWindow * 0.85).toLong()
+                    val beforeCurrentUser = if (activeWindow.lastOrNull()?.isUser == true) {
+                        activeWindow.dropLast(1)
+                    } else {
+                        activeWindow
+                    }
+                    val estimated = maxOf(
+                        conversation.lastPromptTokens,
+                        estimateContextTokens(nativeSystemPrompt, activeSummary, activeWindow)
+                    )
+                    if (estimated >= threshold && beforeCurrentUser.size >= 2) {
+                        latest = latest.copy(phase = "上下文接近上限，正在自动压缩…")
+                        publish(true)
+                        val compressed = runCatching {
+                            api.compressContext(
+                                provider = provider,
+                                model = model,
+                                existingSummary = activeSummary,
+                                messages = beforeCurrentUser
+                            )
+                        }.getOrNull()
+                        if (compressed != null) {
+                            activeSummary = compressed.summary
+                            val compressedUpToId = beforeCurrentUser.last().id
+                            if (compressed.promptTokens > 0 || compressed.completionTokens > 0) {
+                                recordTokenUsage(
+                                    provider,
+                                    model,
+                                    compressed.promptTokens,
+                                    compressed.completionTokens,
+                                    compressed.cachedTokens
+                                )
+                            }
+                            updateConversation(conversationId) {
+                                it.copy(
+                                    compressedSummary = compressed.summary,
+                                    compressedUpToMessageId = compressedUpToId,
+                                    compressedAt = System.currentTimeMillis()
+                                )
+                            }
+                            history = if (activeWindow.lastOrNull()?.isUser == true) {
+                                listOf(activeWindow.last())
+                            } else {
+                                emptyList()
+                            }
+                            autoCompressedNotice = "已自动压缩历史上下文"
+                        }
+                        latest = latest.copy(phase = "正在思考")
+                        publish(true)
+                    }
+                }
+
+                val summaryContext = if (activeSummary.isNotBlank()) {
+                    "<conversation_summary>\n以下是此前已压缩的历史对话摘要，请以此作为已知背景继续回答：\n$activeSummary\n</conversation_summary>"
+                } else ""
                 val searchContext = if (latest.citations.isNotEmpty()) {
                     buildSearchContext(
                         outcome = com.smath.app.api.SearchOutcome(roundUser?.content.orEmpty(), latest.citations),
@@ -521,15 +597,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val topology = if (conversation.complexBranching && branchParents.size >= 2) {
                     branchTopologyText(conversation, branchParents)
                 } else ""
-                val nativeSystemPrompt = migrateSystemPromptToNative(
-                    systemPrompt = conversation.systemPrompt,
-                    drawingEnabled = settings.drawingAgentEnabled,
-                    calculatorEnabled = settings.calculatorAgentEnabled,
-                    linearAlgebraEnabled = settings.linearAlgebraAgentEnabled,
-                    leanEnabled = settings.leanAgentEnabled,
-                    fileEnabled = settings.fileAgentEnabled
-                )
-                val system = listOf(nativeSystemPrompt, topology, searchContext)
+                val system = listOf(nativeSystemPrompt, summaryContext, topology, searchContext)
                     .filter { it.isNotBlank() }.joinToString("\n\n")
                 val isFirstExchange = conversation.messages.count { it.role == "user" && !it.internal } == 1
 
@@ -566,6 +634,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     lastCompletionTokens = result.lastCompletionTokens
                 )
                 val notice = buildList {
+                    autoCompressedNotice?.let(::add)
                     searchNotice?.let(::add)
                     if (result.toolEvents.isNotEmpty()) {
                         add("已调用工具 ${result.toolEvents.size} 次 · ${result.stats.requests} 次模型请求")
@@ -725,8 +794,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (lastUser < 0) return
         // 连同该问题的原生工具消息、自动续写与旧回答一起移除，避免重试积累内部协议消息。
         val kept = conv.messages.take(lastUser + 1)
+        val keepSummary = conv.compressedUpToMessageId != null &&
+            kept.any { it.id == conv.compressedUpToMessageId }
         updateConversation(conv.id) {
-            it.copy(messages = kept, updatedAt = System.currentTimeMillis())
+            it.copy(
+                messages = kept,
+                compressedSummary = if (keepSummary) it.compressedSummary else "",
+                compressedUpToMessageId = if (keepSummary) it.compressedUpToMessageId else null,
+                compressedAt = if (keepSummary) it.compressedAt else 0L,
+                updatedAt = System.currentTimeMillis()
+            )
         }
         startGeneration(conv.id)
     }
@@ -750,14 +827,116 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         val edited = conv.messages[index].copy(content = clean)
         val kept = conv.messages.take(index) + edited
+        val keepSummary = conv.compressedUpToMessageId != null &&
+            kept.any { it.id == conv.compressedUpToMessageId }
         updateConversation(conv.id) {
             it.copy(
                 messages = kept,
+                compressedSummary = if (keepSummary) it.compressedSummary else "",
+                compressedUpToMessageId = if (keepSummary) it.compressedUpToMessageId else null,
+                compressedAt = if (keepSummary) it.compressedAt else 0L,
                 title = if (it.titleGenerated) it.title else makeTitle(clean, edited.imagePaths.isNotEmpty(), edited.files),
                 updatedAt = System.currentTimeMillis()
             )
         }
         startGeneration(conv.id)
+    }
+
+    /** 手动压缩当前非复杂分支对话的未压缩历史上下文。 */
+    fun compressActiveConversation() {
+        val conv = _activeId.value?.let { id -> _data.value.conversations.firstOrNull { it.id == id } } ?: return
+        if (conv.complexBranching) {
+            _events.tryEmit("复杂分支对话不支持压缩上下文")
+            return
+        }
+        if (generationJob?.isActive == true || _compressing.value) {
+            _events.tryEmit("正在处理中，请稍候")
+            return
+        }
+        val visible = visibleMessages(conv).filter {
+            it.role == "user" || (it.role == "assistant" && it.error == null && it.content.isNotBlank())
+        }
+        val (existingSummary, targets) = activeWindowMessages(conv, visible)
+        if (targets.size < 2) {
+            _events.tryEmit("当前没有足够的新增历史可压缩")
+            return
+        }
+        val settings = _data.value.settings
+        val provider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
+        if (provider == null) {
+            _events.tryEmit("请先选择模型服务商")
+            return
+        }
+        val model = settings.activeModel.ifBlank { provider.displayModel }
+        viewModelScope.launch {
+            _compressing.value = true
+            try {
+                val result = api.compressContext(
+                    provider = provider,
+                    model = model,
+                    existingSummary = existingSummary,
+                    messages = targets
+                )
+                if (result.promptTokens > 0 || result.completionTokens > 0) {
+                    recordTokenUsage(provider, model, result.promptTokens, result.completionTokens, result.cachedTokens)
+                }
+                val estimatedAfter = estimateContextTokens(conv.systemPrompt, result.summary, emptyList())
+                updateConversation(conv.id) {
+                    it.copy(
+                        compressedSummary = result.summary,
+                        compressedUpToMessageId = targets.last().id,
+                        compressedAt = System.currentTimeMillis(),
+                        lastPromptTokens = estimatedAfter,
+                        lastCachedTokens = 0L,
+                        lastCompletionTokens = 0L
+                    )
+                }
+                _events.tryEmit("已压缩 ${targets.size} 条历史消息")
+            } catch (e: ApiCallException) {
+                _events.tryEmit("压缩失败：${e.info.summary}")
+            } catch (t: Throwable) {
+                _events.tryEmit("压缩失败：${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                _compressing.value = false
+            }
+        }
+    }
+
+    private fun activeWindowMessages(
+        conversation: Conversation,
+        visible: List<ChatMessage>
+    ): Pair<String, List<ChatMessage>> {
+        if (conversation.complexBranching || conversation.compressedSummary.isBlank()) {
+            return "" to visible
+        }
+        val upToId = conversation.compressedUpToMessageId ?: return "" to visible
+        val idx = visible.indexOfFirst { it.id == upToId }
+        if (idx < 0) return "" to visible
+        return conversation.compressedSummary to visible.drop(idx + 1)
+    }
+
+    private fun estimateContextTokens(
+        systemPrompt: String,
+        summary: String,
+        messages: List<ChatMessage>
+    ): Long {
+        fun approxTokens(text: String): Long {
+            if (text.isEmpty()) return 0L
+            var ascii = 0L
+            var other = 0L
+            for (ch in text) {
+                if (ch.code < 128) ascii++ else other++
+            }
+            return ((ascii * 3 + other * 15) / 10).coerceAtLeast(1L)
+        }
+        var total = approxTokens(systemPrompt) + approxTokens(summary)
+        for (m in messages) {
+            total += approxTokens(m.content)
+            for (f in m.files) total += approxTokens(f.content)
+            for (r in m.contexts) total += approxTokens(r.content)
+            total += m.imagePaths.size * 1000L
+        }
+        return total
     }
 
     fun setWebSearch(enabled: Boolean) {

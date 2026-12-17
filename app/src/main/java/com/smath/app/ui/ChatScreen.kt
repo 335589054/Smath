@@ -32,7 +32,6 @@ import com.smath.app.data.ContextReference
 import com.smath.app.data.Conversation
 import com.smath.app.data.contextWindowFor
 import com.smath.app.data.providerKindColor
-import com.smath.app.export.ConversationExport
 import com.smath.app.util.FileAttachmentUtils
 import com.smath.app.util.ImageUtils
 import java.io.File
@@ -66,6 +65,7 @@ fun ChatScreen(
     val selectedPresetId by viewModel.selectedPresetId.collectAsStateWithLifecycle()
     val branchModeOn by viewModel.branchMode.collectAsStateWithLifecycle()
     val liveUsage by viewModel.liveUsage.collectAsStateWithLifecycle()
+    val compressing by viewModel.compressing.collectAsStateWithLifecycle()
     val streaming = streamingAll?.takeIf { it.conversationId == active?.id }
     val settings = data.settings
 
@@ -93,12 +93,10 @@ fun ChatScreen(
     var editDraft by remember { mutableStateOf("") }
     var showBranchGraph by remember { mutableStateOf(false) }
     var deleteNodeId by remember { mutableStateOf<String?>(null) }
+    var showSummaryDialog by remember { mutableStateOf(false) }
 
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraStartedAt by rememberSaveable { mutableLongStateOf(0L) }
-    var exporting by remember { mutableStateOf(false) }
-    var pendingExportKind by remember { mutableStateOf<String?>(null) }
-    var exportTarget by remember { mutableStateOf<Conversation?>(null) }
 
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -190,41 +188,6 @@ fun ChatScreen(
         }
     }
 
-    fun runExport(uri: Uri?) {
-        val conversation = exportTarget
-        val requested = pendingExportKind
-        exportTarget = null
-        pendingExportKind = null
-        if (uri == null || requested == null) return
-        scope.launch {
-            exporting = true
-            try {
-                when (requested) {
-                    "markdown" -> {
-                        val target = conversation ?: return@launch
-                        ConversationExport.writeMarkdown(context, uri, target)
-                        Toast.makeText(context, "已导出 Markdown", Toast.LENGTH_SHORT).show()
-                    }
-                    "zip" -> {
-                        val count = ConversationExport.writeAllZip(context, uri, viewModel.data.value)
-                        Toast.makeText(context, "已导出 $count 个对话", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } catch (t: Throwable) {
-                Toast.makeText(context, "导出失败：${t.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-            } finally {
-                exporting = false
-            }
-        }
-    }
-
-    val createMarkdownExport = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/markdown")
-    ) { uri -> runExport(uri) }
-    val createZipExport = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri -> runExport(uri) }
-
     val launchCamera: () -> Unit = {
         try {
             val file = ImageUtils.cameraFile(context)
@@ -253,8 +216,11 @@ fun ChatScreen(
 
     val displayPresetId = active?.presetId?.takeIf { it.isNotBlank() } ?: selectedPresetId
     val activePreset = settings.presets.firstOrNull { it.id == displayPresetId } ?: settings.presets.firstOrNull()
-    val exportableConversation = active?.takeIf { it.messages.isNotEmpty() && streaming == null }
     val chatMessages = viewModel.visibleMessages(active)
+    val isBranchMode = active?.complexBranching == true || (active == null && branchModeOn)
+    val compressedUpToMessageId = active?.takeIf {
+        !it.complexBranching && it.compressedSummary.isNotBlank()
+    }?.compressedUpToMessageId
     // 最终消息已经落库时不再画流式条目：否则两条同 id 的内容会同时出现一帧，页面会先长后短地跳一下。
     val liveStreaming = streaming?.takeIf { live -> chatMessages.none { it.id == live.messageId } }
     val lastAssistantIndex = chatMessages.indexOfLast { it.isAssistant }
@@ -271,7 +237,8 @@ fun ChatScreen(
     val stats = streaming?.stats ?: active?.lastTurnStats ?: com.smath.app.data.TurnStatistics()
     val livePrompt = liveUsage?.getOrNull(0) ?: 0L
     val contextTokens = if (streaming != null && livePrompt > 0L) livePrompt else active?.lastPromptTokens ?: 0L
-    val contextWindow = contextWindowFor(settings.activeModel)
+    val activeProvider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
+    val contextWindow = contextWindowFor(settings.activeModel, activeProvider)
 
     fun openPresetConfiguration(preset: AgentPreset) {
         showPresetLibrary = false
@@ -303,20 +270,10 @@ fun ChatScreen(
             },
             onPickModel = { showModelSheet = true },
             onOpenPresets = { showPresetLibrary = true },
-            onExportMarkdown = exportableConversation?.let { conversation ->
-                {
-                    pendingExportKind = "markdown"
-                    exportTarget = conversation
-                    createMarkdownExport.launch(ConversationExport.suggestedMarkdownName(conversation))
-                }
-            },
-            onExportAll = if (data.conversations.isNotEmpty()) {
-                {
-                    pendingExportKind = "zip"
-                    exportTarget = null
-                    createZipExport.launch(ConversationExport.suggestedZipName())
-                }
-            } else null
+            showCompress = !isBranchMode,
+            compressing = compressing,
+            canCompress = !isBranchMode && active != null && chatMessages.size >= 2 && streaming == null && !compressing,
+            onCompress = viewModel::compressActiveConversation
         )
 
         ChatScrollPane(
@@ -328,6 +285,8 @@ fun ChatScreen(
             fontScale = settings.chatFontScale,
             autoFollowStreaming = settings.autoFollowStreaming,
             showSearchCitations = settings.displaySearchCitations,
+            compressedUpToMessageId = compressedUpToMessageId,
+            onViewCompressedSummary = { showSummaryDialog = true },
             thinkingStates = thinkingStates,
             heights = markdownHeights,
             heightRevision = heightRevision,
@@ -603,5 +562,10 @@ fun ChatScreen(
 
     previewImage?.let { path -> V3ImagePreviewDialog(path = path, onDismiss = { previewImage = null }) }
     previewFile?.let { file -> V3FilePreviewDialog(file = file, onDismiss = { previewFile = null }) }
-    if (exporting) V3ExportProgressDialog()
+    if (showSummaryDialog && active?.compressedSummary?.isNotBlank() == true) {
+        V3CompressedSummaryDialog(
+            summary = active?.compressedSummary.orEmpty(),
+            onDismiss = { showSummaryDialog = false }
+        )
+    }
 }

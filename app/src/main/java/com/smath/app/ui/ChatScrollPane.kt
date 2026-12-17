@@ -92,6 +92,8 @@ fun ChatScrollPane(
     fontScale: Float = 1f,
     autoFollowStreaming: Boolean,
     showSearchCitations: Boolean = true,
+    compressedUpToMessageId: String? = null,
+    onViewCompressedSummary: () -> Unit = {},
     thinkingStates: MutableMap<String, Boolean>,
     heights: MutableMap<String, Int>,
     heightRevision: Int,
@@ -302,6 +304,9 @@ fun ChatScrollPane(
                         onRegenerate = onRegenerate,
                         fontScale = fontScale
                     )
+                }
+                if (compressedUpToMessageId != null && message.id == compressedUpToMessageId) {
+                    V3CompressionDivider(onClick = onViewCompressedSummary)
                 }
             }
             if (live != null) {

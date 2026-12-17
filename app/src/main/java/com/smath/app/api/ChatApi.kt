@@ -31,6 +31,13 @@ data class SearchOutcome(
     val citations: List<Citation>
 )
 
+data class CompressionResult(
+    val summary: String,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val cachedTokens: Long = 0L
+)
+
 /** data 层持有会话记录；这里保留 API 层契约名，避免 data → api 反向依赖。 */
 typealias NativeToolCall = com.smath.app.data.ToolCallRecord
 
@@ -76,6 +83,10 @@ class ChatApi {
 
     private val titleClient = client.newBuilder()
         .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val compressClient = client.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -340,6 +351,115 @@ class ChatApi {
                 ?: return@withContext ""
             val message = first.getAsJsonObject("message") ?: return@withContext ""
             message.stringOrNull("content").orEmpty().trim()
+        } catch (e: ApiCallException) {
+            throw e
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            throw ApiCallException(ApiErrorCatalog.fromThrowable(t))
+        } finally {
+            handle.dispose()
+        }
+    }
+
+    /** 将一段历史对话（可叠加上次摘要）压缩为精炼中文摘要，供后续对话作为系统上下文继续使用。 */
+    suspend fun compressContext(
+        provider: ProviderConfig,
+        model: String,
+        existingSummary: String,
+        messages: List<ChatMessage>
+    ): CompressionResult = withContext(Dispatchers.IO) {
+        if (provider.apiKey.isBlank()) {
+            throw ApiCallException(
+                ApiErrorInfo(
+                    code = 401,
+                    label = "缺少 API Key",
+                    summary = "当前服务商还没有填写 API Key。",
+                    detail = "请先在「设置 → 模型与 API Key」填写 API Key。",
+                    retryable = false
+                )
+            )
+        }
+        val transcript = buildString {
+            if (existingSummary.isNotBlank()) {
+                appendLine("【已有历史摘要】")
+                appendLine(existingSummary.trim().take(8000))
+                appendLine()
+            }
+            appendLine("【新增对话记录】")
+            for (msg in messages) {
+                if (length >= 60_000) {
+                    appendLine("……（后续过长内容已截断）")
+                    break
+                }
+                val roleLabel = if (msg.isUser) "用户" else "助手"
+                append(roleLabel).append("：")
+                val body = msg.content.trim().take(6000)
+                if (body.isNotEmpty()) append(body)
+                if (msg.files.isNotEmpty()) {
+                    append(" [附件文件: ${msg.files.joinToString("、") { it.name }}]")
+                }
+                if (msg.imagePaths.isNotEmpty()) {
+                    append(" [图片 ${msg.imagePaths.size} 张]")
+                }
+                appendLine()
+                appendLine()
+            }
+        }.trim()
+
+        val body = JsonObject().apply {
+            addProperty("model", model)
+            addProperty("stream", false)
+            add("messages", JsonArray().apply {
+                add(JsonObject().apply {
+                    addProperty("role", "system")
+                    addProperty(
+                        "content",
+                        "你是专业的对话上下文压缩助手。请把已有摘要和新增对话记录压缩成一份结构清晰、信息无损的中文摘要（控制在 600–1200 字以内）。" +
+                            "必须保留：用户的核心目标与约束条件、关键结论与数值/公式、涉及的文件名或代码/设置变更、以及尚未解决的问题；不要废话，不要编造。"
+                    )
+                })
+                add(JsonObject().apply {
+                    addProperty("role", "user")
+                    addProperty("content", transcript)
+                })
+            })
+        }
+        val request = Request.Builder()
+            .url(chatEndpoint(provider.baseUrl))
+            .header("Authorization", "Bearer ${provider.apiKey.trim()}")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonType))
+            .build()
+        val call = compressClient.newCall(request)
+        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        try {
+            val response = call.execute()
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw ApiCallException(ApiErrorCatalog.fromHttp(response.code, text))
+            }
+            val root = JsonParser.parseString(text)
+            if (!root.isJsonObject) {
+                throw ApiCallException(ApiErrorCatalog.fromThrowable(IllegalStateException("压缩响应格式无效")))
+            }
+            val rootObj = root.asJsonObject
+            val choices = rootObj.arrayOrNull("choices")
+                ?: throw ApiCallException(ApiErrorCatalog.fromThrowable(IllegalStateException("模型未返回压缩结果")))
+            val first = choices.firstOrNull { it.isJsonObject }?.asJsonObject
+            val summary = first?.getAsJsonObject("message")?.contentText().orEmpty().trim()
+            if (summary.isBlank()) {
+                throw ApiCallException(ApiErrorCatalog.fromThrowable(IllegalStateException("压缩结果为空")))
+            }
+            val usage = rootObj.objectOrNull("usage")
+            val promptTokens = usage?.longOrNull("prompt_tokens") ?: 0L
+            val completionTokens = usage?.longOrNull("completion_tokens") ?: 0L
+            val cachedTokens = usage?.objectOrNull("prompt_tokens_details")?.longOrNull("cached_tokens") ?: 0L
+            CompressionResult(
+                summary = summary,
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                cachedTokens = cachedTokens
+            )
         } catch (e: ApiCallException) {
             throw e
         } catch (t: Throwable) {

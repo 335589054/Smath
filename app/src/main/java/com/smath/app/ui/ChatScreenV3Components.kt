@@ -96,10 +96,11 @@ internal fun V3ChatTopBar(
     onNewChat: () -> Unit,
     onPickModel: () -> Unit,
     onOpenPresets: () -> Unit,
-    onExportMarkdown: (() -> Unit)?,
-    onExportAll: (() -> Unit)?
+    showCompress: Boolean = true,
+    compressing: Boolean = false,
+    canCompress: Boolean = false,
+    onCompress: () -> Unit = {}
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier
@@ -137,29 +138,22 @@ internal fun V3ChatTopBar(
                 IconButton(onClick = onNewChat) {
                     Icon(Icons.Rounded.Add, contentDescription = "新对话")
                 }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
-                    }
-                    SmathMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        SmathMenuItem(
-                            text = "导出当前对话为 Markdown",
-                            icon = Icons.Rounded.Description,
-                            enabled = onExportMarkdown != null,
-                            onClick = {
-                                menuOpen = false
-                                onExportMarkdown?.invoke()
-                            }
-                        )
-                        SmathMenuItem(
-                            text = "导出全部对话（ZIP）",
-                            icon = Icons.Rounded.FolderZip,
-                            enabled = onExportAll != null,
-                            onClick = {
-                                menuOpen = false
-                                onExportAll?.invoke()
-                            }
-                        )
+                if (showCompress) {
+                    IconButton(
+                        onClick = onCompress,
+                        enabled = canCompress && !compressing
+                    ) {
+                        if (compressing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.Compress,
+                                contentDescription = "压缩上下文"
+                            )
+                        }
                     }
                 }
             }
@@ -2229,6 +2223,95 @@ internal fun V3ExportProgressDialog() {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
                 Spacer(Modifier.width(14.dp))
                 Text("正在导出，请稍候…", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun V3CompressionDivider(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
+        Text(
+            text = "以上历史已压缩 · 点击查看摘要",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
+    }
+}
+
+@Composable
+internal fun V3CompressedSummaryDialog(summary: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 28.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp
+        ) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.Compress,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "已压缩上下文摘要",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { copyChatText(context, summary) }) {
+                        Icon(Icons.Rounded.ContentCopy, "复制摘要", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, "关闭")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 100.dp, max = 440.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        )
+                    }
+                }
             }
         }
     }

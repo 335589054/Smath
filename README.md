@@ -2,10 +2,10 @@
 
 Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，界面参考 DeepSeek 消费端 App，只做文字对话与图片输入，把「讲题」这件事做得尽量完整：学段与风格预设、Markdown 与公式渲染、网页搜索、会话文件夹、以及本地工具调用。
 
-最新版本 **3.4.0**：
-1. **系统文件选择器上传与 PDF 拆图**：输入栏三格附件面板（「拍照 / 相册 / 文件」）支持多选系统文件，自动读取纯文本/代码与 `.docx`/`.xlsx`/`.pptx` 内容，并将 PDF 拆解为逐页白底 JPEG 图片供视觉模型解析；支持文件芯片展示、弹窗预览与仅文件发送。
-2. **设置页分级导航**：设置页重构为「设置主页 + 6 个二级子页」，首页带实时摘要，不再一滑到底。
-3. **联网搜索关闭来源显示**：「设置 → 联网搜索」新增「显示搜索来源」开关，关闭后隐藏回答底部来源卡片且不要求正文附带编号引用。
+最新版本 **3.5.0**：
+1. **上下文压缩与导出入口调整**：对话页右上角原导出按钮改为「压缩上下文」，支持在复杂分支对话关闭时手动压缩上下文；原导出会话功能移至「设置 → 数据管理」模块下。
+2. **单模型上下文长度与自动压缩**：模型管理界面支持针对单个模型调整上下文长度（`128k`、`384k`、`1M`），并在接近阈值时自动触发上下文压缩。
+3. **图标字符重叠修复**：修复桌面启动图标与内置 `SmathLogo` 中 `√S` 字符重叠问题。
 
 ## 功能
 
@@ -23,7 +23,7 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 - **模型与 API Key**：预设 DeepSeek 官方（不再内置 OpenAI / ChatGPT 服务商与模型，需要时自行添加 OpenAI 兼容服务商），可添加任意 OpenAI 兼容服务商（Base URL、模型列表、Key）；在聊天模型选择器、已有服务商卡片和新增服务商流程中均可通过 OpenAI 兼容 `GET /models` 一键获取模型，支持搜索、多选、全选、取消全选与并集合并；支持思考强度（关闭 / 低 / 中 / 高 / 最高）。Key 仅保存在应用私有目录，不参与备份。
 - **联网搜索**：默认使用 DeepSeek 官方 `/v1/tools/search`，可单独配置 Key 与返回条数，结果作为上下文注入；设置中可关闭「显示搜索来源」以隐藏底部来源卡片及正文引用编号。
 - **图片与文件上传**：拍照、相册选图后进入编辑/画笔页，也可通过「文件」打开系统文件选择器多选上传纯文本/代码、`.docx`/`.xlsx`/`.pptx`（自动提取文本）及 PDF（逐页拆解为图片解析）；也可附加历史对话片段作为上下文。
-- **会话管理**：文件夹（手动整理 / AI 整理 / 按日期分组）、置顶、重命名、Markdown 与 ZIP 批量导出。
+- **会话与上下文管理**：文件夹（手动整理 / AI 整理 / 按日期分组）、置顶、重命名、Markdown 与 ZIP 批量导出（位于「设置 → 数据管理」），支持对话右上角一键压缩上下文，以及单模型 `128k` / `384k` / `1M` 上下文长度设置与接近上限时自动压缩。
 - **其他**：分级设置页导航、对话字号（80%–160%，正文、思考、标题、代码与公式等比缩放，带实时预览与一键复位）、平板截屏悬浮按钮（打开开关即请求一次录屏授权，之后点悬浮球直接截图并进入裁剪）、检查更新（对比 GitHub 最新 tag，可走 gh-proxy 镜像或官方源）、错误码解释（把模型接口返回的错误用人话写在对话流里）、自动跟随输出开关。
 - **后台生成与用量**：回答生成在前台服务里跑，切后台、锁屏都不会断（通知栏显示「正在回答」）；对话页输入框下方状态栏显示轮数、工具步数、tok/s、总 token、缓存命中率与上下文占用，设置页按服务商 / 模型累计 token（单位 M），可一键清空（有二次确认）。图片可选用压缩模式（长边 1024）节省 token。
 
@@ -31,9 +31,9 @@ Smath 是一个原生 Android（Kotlin + Jetpack Compose）对话型 AI Agent，
 
 从 [Releases](https://github.com/335589054/Smath/releases) 下载 APK 安装即可，minSdk 26（Android 8.0），targetSdk 35。
 
-当前源码版本 **3.4.0**（versionCode 33）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
+当前源码版本 **3.5.0**（versionCode 34）。发布 APK 后应以实际构建产物更新文件名、大小与 SHA-256；不要复用旧版本校验和。
 
-`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md`、`docs/release-notes-3.0.9.md`、`docs/release-notes-3.1.0.md`、`docs/release-notes-3.2.0.md` 与 `docs/release-notes-3.4.0.md`。
+`dist/` 目录保存历史版本产物与 `SHA256SUMS.txt` 校验和，具体变更见 `docs/release-notes-3.0.0.md`、`docs/release-notes-3.0.2.md`、`docs/release-notes-3.0.3.md`、`docs/release-notes-3.0.4.md`、`docs/release-notes-3.0.5.md`、`docs/release-notes-3.0.6.md`、`docs/release-notes-3.0.7.md`、`docs/release-notes-3.0.8.md`、`docs/release-notes-3.0.9.md`、`docs/release-notes-3.1.0.md`、`docs/release-notes-3.2.0.md`、`docs/release-notes-3.4.0.md` 与 `docs/release-notes-3.5.0.md`。
 
 ## 配置
 

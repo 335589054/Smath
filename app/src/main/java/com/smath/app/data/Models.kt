@@ -90,10 +90,13 @@ data class ProviderConfig(
     val defaultModel: String = "",
     val kind: String = "custom",
     val supportsThinking: Boolean = false,
-    val colorIndex: Int = 0
+    val colorIndex: Int = 0,
+    /** 单个模型自定义的上下文长度（model -> token 数：128k / 384k / 1M）。 */
+    val modelContextLengths: Map<String, Long>? = emptyMap()
 ) {
     val hasKey: Boolean get() = apiKey.isNotBlank()
     val displayModel: String get() = defaultModel.ifBlank { models.firstOrNull().orEmpty() }
+    val contextLengths: Map<String, Long> get() = modelContextLengths.orEmpty()
 }
 
 data class AgentPreset(
@@ -316,7 +319,11 @@ data class Conversation(
     val lastPromptTokens: Long = 0,
     val lastCachedTokens: Long = 0,
     val lastCompletionTokens: Long = 0,
-    val lastTurnStats: TurnStatistics = TurnStatistics()
+    val lastTurnStats: TurnStatistics = TurnStatistics(),
+    /** 非复杂分支对话的上下文压缩摘要，以及已压缩到的最后一条可见消息 id。 */
+    val compressedSummary: String = "",
+    val compressedUpToMessageId: String? = null,
+    val compressedAt: Long = 0L
 )
 
 /** 按「服务商 + 模型」累计的 token 用量。 */
@@ -339,8 +346,20 @@ data class TokenUsage(
     val key: String get() = "$providerId|$model"
 }
 
-/** 常见模型的上下文窗口，用于输入框下方的占用比例估算。 */
-fun contextWindowFor(model: String): Long {
+val MODEL_CONTEXT_OPTIONS: List<Pair<Long, String>> = listOf(
+    128_000L to "128k",
+    384_000L to "384k",
+    1_000_000L to "1M"
+)
+
+fun contextWindowLabel(tokens: Long): String =
+    MODEL_CONTEXT_OPTIONS.firstOrNull { it.first == tokens }?.second
+        ?: if (tokens >= 1_000_000L) "${tokens / 1_000_000L}M" else "${tokens / 1000L}k"
+
+/** 常见模型的上下文窗口，优先采用用户在模型管理中设置的单模型长度。 */
+fun contextWindowFor(model: String, provider: ProviderConfig? = null): Long {
+    val configured = provider?.contextLengths?.get(model)?.takeIf { it > 0L }
+    if (configured != null) return configured
     val name = model.lowercase()
     return when {
         "deepseek" in name -> 1_000_000L
