@@ -281,8 +281,19 @@ object ImageUtils {
         return Bitmap.createScaledBitmap(bitmap, (w * scale).roundToInt(), (h * scale).roundToInt(), true)
     }
 
+    private val dataUrlCache = object : LinkedHashMap<String, String>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > 24
+    }
+
     fun toDataUrl(path: String, maxDimension: Int = 1600, quality: Int = 85): String? {
         return try {
+            val file = File(path)
+            if (!file.isFile) return null
+            val cacheKey = "$path|${file.lastModified()}|${file.length()}|$maxDimension|$quality"
+            synchronized(dataUrlCache) {
+                dataUrlCache[cacheKey]?.let { return it }
+            }
             val loaded = loadBitmap(path, maxDimension) ?: return null
             val scaled = scaleDown(loaded, maxDimension)
             val output = ByteArrayOutputStream()
@@ -290,7 +301,11 @@ object ImageUtils {
             if (scaled !== loaded) loaded.recycle()
             scaled.recycle()
             val base64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
-            "data:image/jpeg;base64,$base64"
+            val result = "data:image/jpeg;base64,$base64"
+            synchronized(dataUrlCache) {
+                dataUrlCache[cacheKey] = result
+            }
+            result
         } catch (t: Throwable) {
             null
         }

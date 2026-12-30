@@ -191,7 +191,8 @@ fun SettingsScreen(
                         Toast.makeText(context, "已导出 Markdown", Toast.LENGTH_SHORT).show()
                     }
                     "zip" -> {
-                        val count = ConversationExport.writeAllZip(context, uri, viewModel.data.value)
+                        val snapshot = viewModel.exportAllData()
+                        val count = ConversationExport.writeAllZip(context, uri, snapshot)
                         Toast.makeText(context, "已导出 $count 个对话", Toast.LENGTH_SHORT).show()
                     }
                 }

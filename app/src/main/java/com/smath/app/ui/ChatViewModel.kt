@@ -4,7 +4,6 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.smath.app.SmathAppContext
@@ -15,17 +14,19 @@ import com.smath.app.api.ApiErrorCatalog
 import com.smath.app.api.ChatApi
 import com.smath.app.api.buildSearchContext
 import com.smath.app.data.AgentPreset
-import com.smath.app.data.AnswerStyle
 import com.smath.app.data.AppData
+import com.smath.app.data.AppSettings
 import com.smath.app.data.AppStore
 import com.smath.app.data.AttachedFile
+import com.smath.app.data.BASE_AGENT_PROMPT
 import com.smath.app.data.BranchNode
 import com.smath.app.data.ChatMessage
 import com.smath.app.data.ContextReference
 import com.smath.app.data.Conversation
 import com.smath.app.data.ConversationFolder
+import com.smath.app.data.ConversationMeta
 import com.smath.app.data.ListMode
-import com.smath.app.data.BASE_AGENT_PROMPT
+import com.smath.app.data.LiveUsage
 import com.smath.app.data.ProviderConfig
 import com.smath.app.data.Stage
 import com.smath.app.data.ThinkingLevel
@@ -35,6 +36,7 @@ import com.smath.app.data.buildSystemPrompt
 import com.smath.app.data.contextWindowFor
 import com.smath.app.data.defaultSettings
 import com.smath.app.data.migrateSystemPromptToNative
+import com.smath.app.data.toMeta
 import com.smath.app.service.GenerationService
 import com.smath.app.util.TimeUtils
 import kotlinx.coroutines.CancellationException
@@ -49,12 +51,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /** 一次工具调用在界面上的展示信息（参考 DeepSeek Harness 的工具调用条目）。 */
 data class ToolEvent(
@@ -79,7 +83,8 @@ data class StreamingMessage(
     val searchNotice: String? = null,
     /** 本轮已经真实执行过的工具调用，按执行顺序排列。 */
     val toolEvents: List<ToolEvent> = emptyList(),
-    val stats: TurnStatistics = TurnStatistics()
+    val stats: TurnStatistics = TurnStatistics(),
+    val liveUsage: LiveUsage = LiveUsage()
 )
 
 data class OrganizeUiState(
@@ -88,28 +93,107 @@ data class OrganizeUiState(
     val result: String? = null
 )
 
+/** SmathApp 根节点唯一需要订阅的轻量配置，避免全局数据变更触发根组件重组。 */
+data class AppThemeState(
+    val darkMode: String = "system",
+    val screenshotEnabled: Boolean = false
+)
+
+/** 侧边栏抽屉专用状态切片：只含轻量索引与文件夹，不随流式或 token 统计刷新。 */
+data class DrawerUiState(
+    val listMode: ListMode = ListMode.FOLDERS,
+    val folders: List<ConversationFolder> = emptyList(),
+    val conversations: List<ConversationMeta> = emptyList()
+)
+
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val store = AppStore(application)
     private val api = ChatApi()
 
-    private val _data = MutableStateFlow(store.load())
-    val data: StateFlow<AppData> = _data.asStateFlow()
+    private val _settings = MutableStateFlow(defaultSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _folders = MutableStateFlow<List<ConversationFolder>>(emptyList())
+    private val _usage = MutableStateFlow<List<TokenUsage>>(emptyList())
+    val usage: StateFlow<List<TokenUsage>> = _usage.asStateFlow()
+
+    private val _conversationIndex = MutableStateFlow<List<ConversationMeta>>(emptyList())
+    val conversationIndex: StateFlow<List<ConversationMeta>> = _conversationIndex.asStateFlow()
+
+    /** 已打开/近期访问的会话正文缓存（LRU 上限，避免几十个长会话常驻内存）。 */
+    private val _loadedConversations = MutableStateFlow<Map<String, Conversation>>(emptyMap())
+    private val loadedOrder = ArrayDeque<String>()
 
     private val _activeId = MutableStateFlow<String?>(null)
     val activeId: StateFlow<String?> = _activeId.asStateFlow()
 
+    private val _storageReady = MutableStateFlow(false)
+    val storageReady: StateFlow<Boolean> = _storageReady.asStateFlow()
+
     private val _selectedPresetId = MutableStateFlow(
-        _data.value.settings.presets.firstOrNull { it.id == _data.value.settings.lastPresetId }?.id
-            ?: _data.value.settings.presets.firstOrNull()?.id.orEmpty()
+        defaultSettings().presets.firstOrNull()?.id.orEmpty()
     )
     val selectedPresetId: StateFlow<String> = _selectedPresetId.asStateFlow()
 
+    val themeState: StateFlow<AppThemeState> = _settings
+        .map { AppThemeState(it.darkMode, it.screenshotEnabled) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeState())
+
+    val drawerState: StateFlow<DrawerUiState> =
+        combine(_settings.map { it.listMode }.distinctUntilChanged(), _folders, _conversationIndex) {
+            mode, folders, index ->
+            DrawerUiState(listMode = mode, folders = folders, conversations = index)
+        }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DrawerUiState())
+
     val activeConversation: StateFlow<Conversation?> =
-        combine(_data, _activeId) { data, id -> data.conversations.firstOrNull { it.id == id } }
+        combine(_loadedConversations, _activeId) { loaded, id -> id?.let(loaded::get) }
+            .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** 预计算好的当前可见消息列表：组合阶段无需重复过滤或重跑分支 BFS，引用稳定可跳过重组。 */
+    val activeVisibleMessages: StateFlow<List<ChatMessage>> = activeConversation
+        .map { visibleMessages(it) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * 兼容 SettingsScreen 的轻量数据视图（conversations 仅作为数量/空判定的索引壳；
+     * 全量 ZIP 导出请调用 [exportAllData] 在 IO 线程加载全部完整会话）。
+     */
+    val data: StateFlow<AppData> =
+        combine(_settings, _folders, _usage, _conversationIndex) { settings, folders, usage, index ->
+            AppData(
+                settings = settings,
+                conversations = index.map { meta ->
+                    Conversation(
+                        id = meta.id,
+                        title = meta.title,
+                        titleGenerated = meta.titleGenerated,
+                        createdAt = meta.createdAt,
+                        updatedAt = meta.updatedAt,
+                        presetId = meta.presetId,
+                        presetName = meta.presetName,
+                        stageLabel = meta.stageLabel,
+                        styles = meta.styles,
+                        folderId = meta.folderId,
+                        pinned = meta.pinned,
+                        complexBranching = meta.complexBranching
+                    )
+                },
+                folders = folders,
+                usage = usage
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppData())
 
     private val _streaming = MutableStateFlow<StreamingMessage?>(null)
     val streaming: StateFlow<StreamingMessage?> = _streaming.asStateFlow()
+
+    /** 本轮请求的 (输入, 输出, 命中缓存) token；使用 data class 值相等，避免 LongArray 引用不等引发无效广播。 */
+    private val _liveUsage = MutableStateFlow<LiveUsage?>(null)
+    val liveUsage: StateFlow<LiveUsage?> = _liveUsage.asStateFlow()
 
     private val _organize = MutableStateFlow(OrganizeUiState())
     val organize: StateFlow<OrganizeUiState> = _organize.asStateFlow()
@@ -124,10 +208,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _compressing = MutableStateFlow(false)
     val compressing: StateFlow<Boolean> = _compressing.asStateFlow()
 
+    private val persistLock = Any()
+    private var dirtySettings = false
+    private var dirtyIndex = false
+    private val dirtyConversations = LinkedHashSet<String>()
+    private val deletedConversations = LinkedHashSet<String>()
+    private val pendingUnloadedPatches = LinkedHashMap<String, MutableList<(Conversation) -> Conversation>>()
     private val saveRequests = Channel<Unit>(Channel.CONFLATED)
+
     private var generationJob: Job? = null
     private var generationToken = 0
     private var organizeJob: Job? = null
+    private var openJob: Job? = null
 
     /** 拓扑图节点间距（dp）：x 为同层相邻节点间距，y 为层间距。 */
     private val NODE_X_GAP = 158f
@@ -135,33 +227,206 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            val shell = store.loadShell()
+            _settings.value = shell.settings
+            _folders.value = shell.folders
+            _usage.value = shell.usage
+            _conversationIndex.value = shell.index
+            _selectedPresetId.value = shell.settings.presets
+                .firstOrNull { it.id == shell.settings.lastPresetId }?.id
+                ?: shell.settings.presets.firstOrNull()?.id.orEmpty()
+            _storageReady.value = true
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             for (ignored in saveRequests) {
-                store.save(_data.value)
+                flushDirtyToDisk()
             }
         }
     }
 
     val isGenerating: Boolean get() = generationJob?.isActive == true
 
-    private fun persist() {
-        saveRequests.trySend(Unit)
-    }
-
-    private fun updateData(transform: (AppData) -> AppData) {
-        _data.update(transform)
-        persist()
-    }
-
-    private fun updateConversation(id: String, transform: (Conversation) -> Conversation) {
-        updateData { data ->
-            data.copy(conversations = data.conversations.map {
-                if (it.id == id) transform(it) else it
-            })
+    private fun flushDirtyToDisk() {
+        var needSettings: Boolean
+        var needIndex: Boolean
+        var toSaveIds: List<String>
+        var toDeleteIds: List<String>
+        var patches: Map<String, List<(Conversation) -> Conversation>>
+        synchronized(persistLock) {
+            needSettings = dirtySettings
+            needIndex = dirtyIndex
+            toSaveIds = dirtyConversations.toList()
+            toDeleteIds = deletedConversations.toList()
+            patches = pendingUnloadedPatches.mapValues { it.value.toList() }
+            dirtySettings = false
+            dirtyIndex = false
+            dirtyConversations.clear()
+            deletedConversations.clear()
+            pendingUnloadedPatches.clear()
+        }
+        if (needSettings) {
+            store.saveSettings(_settings.value, _folders.value, _usage.value)
+        }
+        for (id in toDeleteIds) {
+            store.deleteConversation(id)
+        }
+        val loaded = _loadedConversations.value
+        for (id in toSaveIds) {
+            if (id in toDeleteIds) continue
+            val conv = loaded[id] ?: continue
+            store.saveConversation(conv)
+        }
+        for ((id, ops) in patches) {
+            if (id in toDeleteIds || id in toSaveIds) continue
+            val onDisk = store.loadConversation(id) ?: continue
+            var updated = onDisk
+            for (op in ops) updated = op(updated)
+            store.saveConversation(updated)
+        }
+        if (needIndex) {
+            store.saveIndex(_conversationIndex.value)
         }
     }
 
+    private fun markSettingsDirty() {
+        synchronized(persistLock) { dirtySettings = true }
+        saveRequests.trySend(Unit)
+    }
+
+    private fun markIndexDirty() {
+        synchronized(persistLock) { dirtyIndex = true }
+        saveRequests.trySend(Unit)
+    }
+
+    private fun markConversationDirty(id: String) {
+        synchronized(persistLock) {
+            deletedConversations.remove(id)
+            dirtyConversations.add(id)
+            dirtyIndex = true
+        }
+        saveRequests.trySend(Unit)
+    }
+
+    private fun markConversationDeleted(id: String) {
+        synchronized(persistLock) {
+            dirtyConversations.remove(id)
+            pendingUnloadedPatches.remove(id)
+            deletedConversations.add(id)
+            dirtyIndex = true
+        }
+        saveRequests.trySend(Unit)
+    }
+
+    private fun queueUnloadedPatch(id: String, transform: (Conversation) -> Conversation) {
+        synchronized(persistLock) {
+            if (id in deletedConversations) return
+            pendingUnloadedPatches.getOrPut(id) { mutableListOf() }.add(transform)
+            dirtyIndex = true
+        }
+        saveRequests.trySend(Unit)
+    }
+
+    private fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        _settings.update(transform)
+        markSettingsDirty()
+    }
+
+    private fun cacheLoadedConversation(conv: Conversation) {
+        _loadedConversations.update { current ->
+            val next = LinkedHashMap(current)
+            next[conv.id] = conv
+            synchronized(loadedOrder) {
+                loadedOrder.remove(conv.id)
+                loadedOrder.addLast(conv.id)
+                while (loadedOrder.size > MAX_CACHED_CONVERSATIONS) {
+                    val candidate = loadedOrder.firstOrNull { id ->
+                        id != _activeId.value &&
+                            id != conv.id &&
+                            synchronized(persistLock) { id !in dirtyConversations }
+                    } ?: break
+                    loadedOrder.remove(candidate)
+                    next.remove(candidate)
+                }
+            }
+            next
+        }
+    }
+
+    private fun upsertMeta(meta: ConversationMeta, moveToFront: Boolean = false) {
+        _conversationIndex.update { list ->
+            val exists = list.any { it.id == meta.id }
+            when {
+                !exists && moveToFront -> listOf(meta) + list
+                !exists -> list + meta
+                else -> list.map { if (it.id == meta.id) meta else it }
+            }
+        }
+    }
+
+    private fun updateConversation(id: String, transform: (Conversation) -> Conversation) {
+        val current = _loadedConversations.value[id]
+        if (current != null) {
+            val updated = transform(current)
+            if (updated == current) return
+            cacheLoadedConversation(updated)
+            upsertMeta(updated.toMeta())
+            markConversationDirty(id)
+        } else {
+            // 针对未加载到内存的会话做元数据更新（如抽屉里重命名/置顶/移动文件夹）
+            queueUnloadedPatch(id, transform)
+        }
+    }
+
+    private fun updateConversationMetaOnly(
+        id: String,
+        metaTransform: (ConversationMeta) -> ConversationMeta,
+        convTransform: (Conversation) -> Conversation
+    ) {
+        _conversationIndex.update { list ->
+            list.map { if (it.id == id) metaTransform(it) else it }
+        }
+        val loaded = _loadedConversations.value[id]
+        if (loaded != null) {
+            val updated = convTransform(loaded)
+            cacheLoadedConversation(updated)
+            markConversationDirty(id)
+        } else {
+            queueUnloadedPatch(id, convTransform)
+        }
+    }
+
+    /** 全量 ZIP 导出专用：在 IO 线程读取所有会话的完整记录。 */
+    suspend fun exportAllData(): AppData = withContext(Dispatchers.IO) {
+        flushDirtyToDisk()
+        val orderedIds = _conversationIndex.value.map { it.id }
+        val loaded = _loadedConversations.value
+        val all = store.loadAllConversations(orderedIds).map { onDisk ->
+            loaded[onDisk.id] ?: onDisk
+        }
+        AppData(
+            settings = _settings.value,
+            conversations = all,
+            folders = _folders.value,
+            usage = _usage.value
+        )
+    }
+
+    /** @ 上下文引用面板按需读取近期其他会话的完整消息。 */
+    suspend fun loadRecentConversationsForContext(limit: Int = 24): List<Conversation> =
+        withContext(Dispatchers.IO) {
+            val active = _activeId.value
+            val loaded = _loadedConversations.value
+            _conversationIndex.value
+                .asSequence()
+                .filter { it.id != active }
+                .sortedByDescending { it.updatedAt }
+                .take(limit)
+                .mapNotNull { meta -> loaded[meta.id] ?: store.loadConversation(meta.id) }
+                .toList()
+        }
+
     fun currentPreset(): AgentPreset {
-        val settings = _data.value.settings
+        val settings = _settings.value
         return settings.presets.firstOrNull { it.id == _selectedPresetId.value }
             ?: settings.presets.firstOrNull()
             ?: AgentPreset(id = "custom", name = "自定义预设")
@@ -172,60 +437,75 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _events.tryEmit("已在新会话中")
             return
         }
+        openJob?.cancel()
         if (generationJob?.isActive == true) generationJob?.cancel()
         _activeId.value = null
-        val last = _data.value.settings.lastPresetId
-        _selectedPresetId.value = _data.value.settings.presets
+        val last = _settings.value.lastPresetId
+        _selectedPresetId.value = _settings.value.presets
             .firstOrNull { it.id == last }?.id
-            ?: _data.value.settings.presets.firstOrNull()?.id.orEmpty()
+            ?: _settings.value.presets.firstOrNull()?.id.orEmpty()
     }
 
     /** direction 为 -1 上移、1 下移；排序结果会直接保存并同步到首页预设列表。 */
     fun movePreset(presetId: String, direction: Int) {
-        updateData { data ->
-            val list = data.settings.presets.toMutableList()
+        updateSettings { settings ->
+            val list = settings.presets.toMutableList()
             val index = list.indexOfFirst { it.id == presetId }
-            if (index < 0) return@updateData data
+            if (index < 0) return@updateSettings settings
             val target = (index + direction).coerceIn(0, list.lastIndex)
-            if (target == index) return@updateData data
+            if (target == index) return@updateSettings settings
             val item = list.removeAt(index)
             list.add(target, item)
-            data.copy(settings = data.settings.copy(presets = list))
+            settings.copy(presets = list)
         }
     }
 
     fun openConversation(id: String) {
-        if (_activeId.value == id) return
+        if (_activeId.value == id && _loadedConversations.value.containsKey(id)) return
+        openJob?.cancel()
         if (generationJob?.isActive == true) generationJob?.cancel()
         _activeId.value = id
-        // 旧数据或异常中断时 currentNodeId 可能为空，补成最后一个节点。
-        val conv = _data.value.conversations.firstOrNull { it.id == id } ?: return
-        if (conv.complexBranching && conv.currentNodeId == null && conv.nodes.isNotEmpty()) {
-            updateConversation(id) { it.copy(currentNodeId = it.nodes.maxByOrNull { node -> node.createdAt }?.id) }
+
+        val cached = _loadedConversations.value[id]
+        if (cached != null) {
+            fixMissingBranchNode(cached)
+            return
+        }
+        openJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                store.loadConversation(id)
+            } ?: return@launch
+            if (_activeId.value != id) return@launch
+            cacheLoadedConversation(loaded)
+            fixMissingBranchNode(loaded)
         }
     }
 
-    private val _liveUsage = MutableStateFlow<LongArray?>(null)
-
-    /** 本轮请求的 (输入, 输出, 命中缓存) token，用于输入框下方实时显示。 */
-    val liveUsage: StateFlow<LongArray?> = _liveUsage
+    private fun fixMissingBranchNode(conv: Conversation) {
+        if (conv.complexBranching && conv.currentNodeId == null && conv.nodes.isNotEmpty()) {
+            updateConversation(conv.id) {
+                it.copy(currentNodeId = it.nodes.maxByOrNull { node -> node.createdAt }?.id)
+            }
+        }
+    }
 
     /** 检查更新 / 下载的源：official、gh-proxy.com、gh-proxy.org。 */
     fun setUpdateSource(source: String) {
-        updateData { it.copy(settings = it.settings.copy(updateSource = source)) }
+        updateSettings { it.copy(updateSource = source) }
     }
 
     /** 发送图片前是否压缩（省 token）。 */
     fun setImageCompressionEnabled(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(imageCompressionEnabled = enabled)) }
+        updateSettings { it.copy(imageCompressionEnabled = enabled) }
     }
 
     fun clearTokenUsage() {
-        updateData { it.copy(usage = emptyList()) }
+        _usage.value = emptyList()
+        markSettingsDirty()
         _events.tryEmit("已清空用量统计")
     }
 
-    /** 按「服务商 + 模型」累加 token 用量。 */
+    /** 按「服务商 + 模型」累加 token 用量（只写 settings.json，不触发对话列表或抽屉重组）。 */
     private fun recordTokenUsage(
         provider: ProviderConfig,
         model: String,
@@ -235,8 +515,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (promptTokens <= 0 && completionTokens <= 0) return
         val now = System.currentTimeMillis()
-        updateData { data ->
-            val existing = data.usage.firstOrNull { it.providerId == provider.id && it.model == model }
+        _usage.update { list ->
+            val existing = list.firstOrNull { it.providerId == provider.id && it.model == model }
             val merged = if (existing == null) {
                 TokenUsage(
                     providerId = provider.id,
@@ -258,9 +538,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     lastAt = now
                 )
             }
-            val rest = data.usage.filterNot { it.providerId == provider.id && it.model == model }
-            data.copy(usage = (rest + merged).sortedByDescending { it.totalTokens })
+            val rest = list.filterNot { it.providerId == provider.id && it.model == model }
+            (rest + merged).sortedByDescending { it.totalTokens }
         }
+        markSettingsDirty()
     }
 
     fun selectPreset(id: String) {
@@ -268,16 +549,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _events.tryEmit("预设只在新对话开始时注入，请先新建对话")
             return
         }
-        val preset = _data.value.settings.presets.firstOrNull { it.id == id } ?: return
+        val preset = _settings.value.presets.firstOrNull { it.id == id } ?: return
         _selectedPresetId.value = id
-        updateData { it.copy(settings = it.settings.copy(lastPresetId = preset.id)) }
+        updateSettings { it.copy(lastPresetId = preset.id) }
     }
 
     fun updatePreset(preset: AgentPreset) {
-        updateData { data ->
-            data.copy(settings = data.settings.copy(
-                presets = data.settings.presets.map { if (it.id == preset.id) preset else it }
-            ))
+        updateSettings { settings ->
+            settings.copy(
+                presets = settings.presets.map { if (it.id == preset.id) preset else it }
+            )
         }
     }
 
@@ -288,11 +569,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             builtIn = false,
             icon = preset.icon.ifBlank { "custom" }
         )
-        updateData { data ->
-            data.copy(settings = data.settings.copy(
-                presets = data.settings.presets + created,
+        updateSettings { settings ->
+            settings.copy(
+                presets = settings.presets + created,
                 lastPresetId = created.id
-            ))
+            )
         }
         if (_activeId.value == null) _selectedPresetId.value = created.id
     }
@@ -300,7 +581,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** 导入的预设一律作为新的自定义预设追加，并自动处理重名。 */
     fun importPresets(presets: List<AgentPreset>) {
         if (presets.isEmpty()) return
-        val used = _data.value.settings.presets.map { it.name }.toMutableSet()
+        val used = _settings.value.presets.map { it.name }.toMutableSet()
         val created = presets.map { preset ->
             val base = preset.name.trim().ifBlank { "自定义预设" }
             var candidate = base
@@ -317,26 +598,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 icon = preset.icon.ifBlank { "custom" }
             )
         }
-        updateData { data ->
-            data.copy(settings = data.settings.copy(presets = data.settings.presets + created))
+        updateSettings { settings ->
+            settings.copy(presets = settings.presets + created)
         }
         _events.tryEmit("已导入 ${created.size} 个预设")
     }
 
     fun deletePreset(presetId: String) {
-        val target = _data.value.settings.presets.firstOrNull { it.id == presetId } ?: return
+        val target = _settings.value.presets.firstOrNull { it.id == presetId } ?: return
         if (target.builtIn) return
-        val remaining = _data.value.settings.presets.filterNot { it.id == presetId }
+        val remaining = _settings.value.presets.filterNot { it.id == presetId }
         val fallbackId = remaining.firstOrNull()?.id.orEmpty()
-        updateData { data ->
-            data.copy(settings = data.settings.copy(
+        updateSettings { settings ->
+            settings.copy(
                 presets = remaining,
-                lastPresetId = if (data.settings.lastPresetId == presetId) {
-                    fallbackId
-                } else {
-                    data.settings.lastPresetId
-                }
-            ))
+                lastPresetId = if (settings.lastPresetId == presetId) fallbackId else settings.lastPresetId
+            )
         }
         if (_selectedPresetId.value == presetId) {
             _selectedPresetId.value = fallbackId
@@ -344,8 +621,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetPresetToDefault(presetId: String) {
-        val defaults = com.smath.app.data.DEFAULT_PRESETS
-        val original = defaults.firstOrNull { it.id == presetId } ?: return
+        val original = com.smath.app.data.DEFAULT_PRESETS.firstOrNull { it.id == presetId } ?: return
         updatePreset(original)
     }
 
@@ -361,20 +637,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _events.tryEmit("正在回答中，请稍候或先停止生成")
             return
         }
-        var conv = _activeId.value?.let { id -> _data.value.conversations.firstOrNull { it.id == id } }
+        var conv = _activeId.value?.let { id -> _loadedConversations.value[id] }
         if (conv == null) {
             val preset = currentPreset()
-            conv = Conversation(
+            val curSettings = _settings.value
+            val created = Conversation(
                 id = UUID.randomUUID().toString(),
                 title = makeTitle(clean, imagePaths.isNotEmpty(), attachedFiles),
                 systemPrompt = buildSystemPrompt(
                     preset = preset,
-                    globalPrompt = _data.value.settings.globalPrompt,
-                    drawingEnabled = _data.value.settings.drawingAgentEnabled,
-                    calculatorEnabled = _data.value.settings.calculatorAgentEnabled,
-                    linearAlgebraEnabled = _data.value.settings.linearAlgebraAgentEnabled,
-                    leanEnabled = _data.value.settings.leanAgentEnabled,
-                    fileEnabled = _data.value.settings.fileAgentEnabled
+                    globalPrompt = curSettings.globalPrompt,
+                    drawingEnabled = curSettings.drawingAgentEnabled,
+                    calculatorEnabled = curSettings.calculatorAgentEnabled,
+                    linearAlgebraEnabled = curSettings.linearAlgebraAgentEnabled,
+                    leanEnabled = curSettings.leanAgentEnabled,
+                    fileEnabled = curSettings.fileAgentEnabled
                 ),
                 presetId = preset.id,
                 presetName = preset.name,
@@ -383,13 +660,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 messages = emptyList(),
                 complexBranching = _branchMode.value
             )
-            val created = conv
-            updateData { data ->
-                data.copy(
-                    conversations = listOf(created) + data.conversations,
-                    settings = data.settings.copy(lastPresetId = preset.id)
-                )
-            }
+            cacheLoadedConversation(created)
+            upsertMeta(created.toMeta(), moveToFront = true)
+            markConversationDirty(created.id)
+            updateSettings { it.copy(lastPresetId = preset.id) }
             _activeId.value = created.id
             _selectedPresetId.value = preset.id
             conv = created
@@ -418,7 +692,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         hasImages: Boolean,
         files: List<AttachedFile> = emptyList()
     ): String {
-        val base = text.replace(Regex("\\s+"), " ").trim()
+        val base = text.replace(WHITESPACE_REGEX_VM, " ").trim()
         return when {
             base.isNotEmpty() -> base.take(24)
             files.size == 1 -> "分析 ${files.first().name}".take(24)
@@ -429,8 +703,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startGeneration(conversationId: String) {
-        val conversation = _data.value.conversations.firstOrNull { it.id == conversationId } ?: return
-        val settings = _data.value.settings
+        val conversation = _loadedConversations.value[conversationId] ?: return
+        val settings = _settings.value
         val provider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
         val model = settings.activeModel.ifBlank { provider?.displayModel.orEmpty() }
         generationToken += 1
@@ -450,6 +724,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (!force && now - lastPublish < 55) return
                 lastPublish = now
                 if (token != generationToken) return
+                val usageNow = LiveUsage(
+                    promptTokens = latest.lastPromptTokens,
+                    completionTokens = latest.lastCompletionTokens,
+                    cachedTokens = latest.lastCachedTokens
+                )
+                if (usageNow.promptTokens > 0 || usageNow.completionTokens > 0) {
+                    _liveUsage.value = usageNow
+                }
                 _streaming.value = StreamingMessage(
                     conversationId = conversationId,
                     messageId = messageId,
@@ -459,7 +741,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     startedAt = startedAt,
                     searchNotice = searchNotice,
                     toolEvents = latest.toolEvents,
-                    stats = latest.stats.copy(elapsedMs = now - startedAt)
+                    stats = latest.stats.copy(elapsedMs = now - startedAt),
+                    liveUsage = usageNow
                 )
             }
 
@@ -613,13 +896,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onState = { state ->
                         if (token == generationToken) {
+                            val phaseChanged = state.phase != latest.phase ||
+                                state.toolEvents.size != latest.toolEvents.size
                             latest = state
-                            _liveUsage.value = longArrayOf(
-                                state.lastPromptTokens,
-                                state.lastCompletionTokens,
-                                state.lastCachedTokens
-                            )
-                            publish()
+                            publish(force = phaseChanged)
                         }
                     }
                 )
@@ -640,7 +920,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         add("已调用工具 ${result.toolEvents.size} 次 · ${result.stats.requests} 次模型请求")
                     }
                     if (result.finishReason == "length") {
-                        add(if (result.continuations > 0) "已自动续写 ${result.continuations} 次，输出仍达到长度上限" else "输出达到长度上限，内容可能不完整")
+                        add(
+                            if (result.continuations > 0) "已自动续写 ${result.continuations} 次，输出仍达到长度上限"
+                            else "输出达到长度上限，内容可能不完整"
+                        )
                     }
                 }.joinToString(" · ").ifBlank { null }
                 val assistant = ChatMessage(
@@ -653,13 +936,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     notice = notice,
                     toolTrace = result.toolEvents.map { it.toRecord() }
                 )
+                // v4.0: 不再将既不展示也不发往后续回合的 internal protocolMessages 冗余持久化，
+                // 工具调用完整记录由 assistant.toolTrace 承载。
                 updateConversation(conversationId) {
                     it.copy(
-                        messages = it.messages + result.protocolMessages + assistant,
+                        messages = it.messages + assistant,
                         lastPromptTokens = result.lastPromptTokens,
                         lastCachedTokens = result.lastCachedTokens,
                         lastCompletionTokens = result.lastCompletionTokens,
-                        lastTurnStats = result.stats
+                        lastTurnStats = result.stats,
+                        updatedAt = System.currentTimeMillis()
                     )
                 }
                 if (conversation.complexBranching && token == generationToken) {
@@ -685,6 +971,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 role = "assistant",
                                 content = finalContent.ifBlank { "（已停止生成）" },
                                 reasoning = latest.reasoning,
+                                thinkingMs = latest.stats.elapsedMs,
                                 citations = latest.citations,
                                 notice = if (finalContent.isNotBlank()) "已停止生成" else null,
                                 toolTrace = latest.toolEvents.map { it.toRecord() }
@@ -706,6 +993,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             role = "assistant",
                             content = latest.content,
                             reasoning = latest.reasoning,
+                            thinkingMs = latest.stats.elapsedMs,
                             citations = latest.citations,
                             error = e.info,
                             notice = searchNotice,
@@ -722,6 +1010,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             role = "assistant",
                             content = latest.content,
                             reasoning = latest.reasoning,
+                            thinkingMs = latest.stats.elapsedMs,
                             citations = latest.citations,
                             error = ApiErrorCatalog.fromThrowable(t),
                             notice = searchNotice,
@@ -732,6 +1021,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (token == generationToken) {
                     _streaming.value = null
+                    _liveUsage.value = null
                     generationJob = null
                     SmathAppContext.get()?.let { GenerationService.stop(it) }
                 }
@@ -753,11 +1043,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrNull().orEmpty()
             val title = cleanGeneratedTitle(raw)
             if (title.isBlank()) return@launch
-            // 用户可能在标题生成期间手动改名；titleGenerated 为 true 时不覆盖。
-            updateConversation(conversationId) { conv ->
-                if (conv.titleGenerated) conv
-                else conv.copy(title = title, titleGenerated = true)
-            }
+            updateConversationMetaOnly(
+                id = conversationId,
+                metaTransform = { meta -> if (meta.titleGenerated) meta else meta.copy(title = title, titleGenerated = true) },
+                convTransform = { conv -> if (conv.titleGenerated) conv else conv.copy(title = title, titleGenerated = true) }
+            )
         }
     }
 
@@ -765,7 +1055,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         var title = raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
         title = title.removePrefix("标题：").removePrefix("标题:").trim()
         title = title.trim('"', '\'', '“', '”', '「', '」', '《', '》', '。', '.', ' ')
-        return title.replace(Regex("\\s+"), " ").take(24)
+        return title.replace(WHITESPACE_REGEX_VM, " ").take(24)
     }
 
     private fun appendAssistant(conversationId: String, message: ChatMessage) {
@@ -785,14 +1075,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 重新生成最后一次回答：丢掉末尾的 assistant 消息，再从用户那一轮重新请求。 */
     fun regenerateLast() {
-        val conv = _activeId.value?.let { id -> _data.value.conversations.firstOrNull { it.id == id } } ?: return
+        val conv = _activeId.value?.let { id -> _loadedConversations.value[id] } ?: return
         if (generationJob?.isActive == true) {
             _events.tryEmit("正在回答中，请稍候或先停止生成")
             return
         }
         val lastUser = conv.messages.indexOfLast { it.role == "user" && !it.internal }
         if (lastUser < 0) return
-        // 连同该问题的原生工具消息、自动续写与旧回答一起移除，避免重试积累内部协议消息。
         val kept = conv.messages.take(lastUser + 1)
         val keepSummary = conv.compressedUpToMessageId != null &&
             kept.any { it.id == conv.compressedUpToMessageId }
@@ -813,7 +1102,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * 图片与 @ 上下文引用保持不变。
      */
     fun editUserMessage(messageId: String, newText: String) {
-        val conv = _activeId.value?.let { id -> _data.value.conversations.firstOrNull { it.id == id } } ?: return
+        val conv = _activeId.value?.let { id -> _loadedConversations.value[id] } ?: return
         if (generationJob?.isActive == true) {
             _events.tryEmit("正在回答中，请稍候或先停止生成")
             return
@@ -844,7 +1133,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 手动压缩当前非复杂分支对话的未压缩历史上下文。 */
     fun compressActiveConversation() {
-        val conv = _activeId.value?.let { id -> _data.value.conversations.firstOrNull { it.id == id } } ?: return
+        val conv = _activeId.value?.let { id -> _loadedConversations.value[id] } ?: return
         if (conv.complexBranching) {
             _events.tryEmit("复杂分支对话不支持压缩上下文")
             return
@@ -861,7 +1150,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _events.tryEmit("当前没有足够的新增历史可压缩")
             return
         }
-        val settings = _data.value.settings
+        val settings = _settings.value
         val provider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
         if (provider == null) {
             _events.tryEmit("请先选择模型服务商")
@@ -940,67 +1229,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWebSearch(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(webSearchByDefault = enabled)) }
+        updateSettings { it.copy(webSearchByDefault = enabled) }
     }
 
     fun setShowSearchCitations(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(showSearchCitations = enabled)) }
+        updateSettings { it.copy(showSearchCitations = enabled) }
     }
 
     fun setListMode(mode: ListMode) {
-        updateData { it.copy(settings = it.settings.copy(listMode = mode)) }
+        updateSettings { it.copy(listMode = mode) }
     }
 
     fun setThinkingLevel(level: ThinkingLevel) {
-        updateData { it.copy(settings = it.settings.copy(thinkingLevel = level)) }
+        updateSettings { it.copy(thinkingLevel = level) }
     }
 
     fun setDarkMode(mode: String) {
         val safe = mode.takeIf { it in listOf("system", "light", "dark") } ?: "system"
-        updateData { it.copy(settings = it.settings.copy(darkMode = safe)) }
+        updateSettings { it.copy(darkMode = safe) }
     }
 
     fun setScreenshotEnabled(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(screenshotEnabled = enabled)) }
+        updateSettings { it.copy(screenshotEnabled = enabled) }
     }
 
     fun setGlobalPrompt(prompt: String) {
         val clean = prompt.trim().ifBlank { BASE_AGENT_PROMPT }
-        updateData { it.copy(settings = it.settings.copy(globalPrompt = clean)) }
+        updateSettings { it.copy(globalPrompt = clean) }
     }
 
     fun setDrawingAgentEnabled(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(drawingAgentEnabled = enabled)) }
+        updateSettings { it.copy(drawingAgentEnabled = enabled) }
     }
 
     fun setCalculatorAgentEnabled(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(calculatorAgentEnabled = enabled)) }
+        updateSettings { it.copy(calculatorAgentEnabled = enabled) }
     }
 
     fun setLinearAlgebraAgentEnabled(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(linearAlgebraAgentEnabled = enabled)) }
+        updateSettings { it.copy(linearAlgebraAgentEnabled = enabled) }
     }
 
-    /**
-     * 文件 Agent 开关。开启前必须已经拿到文件访问权限（由设置页负责申请），
-     * 并会顺手创建沙盒文件夹。
-     */
     fun setFileAgentEnabled(enabled: Boolean) {
         if (enabled) {
             if (!SandboxFiles.hasPermission(getApplication())) {
                 _events.tryEmit("未获得文件访问权限，无法开启文件 Agent")
                 return
             }
-            val root = SandboxFiles.resolveRoot(_data.value.settings.sandboxPath)
+            val root = SandboxFiles.resolveRoot(_settings.value.sandboxPath)
             SandboxFiles.ensureRoot(root)?.let { error ->
                 _events.tryEmit(error)
                 return
             }
         }
-        updateData { it.copy(settings = it.settings.copy(fileAgentEnabled = enabled)) }
+        updateSettings { it.copy(fileAgentEnabled = enabled) }
     }
 
-    /** 设置沙盒文件夹；传空串恢复默认沙盒。 */
     fun setSandboxPath(path: String) {
         val clean = path.trim().let { if (it.length > 1) it.trimEnd('/') else it }
         val defaultPath = SandboxFiles.defaultRoot().absolutePath
@@ -1008,59 +1292,52 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (stored.isNotEmpty() && SandboxFiles.hasPermission(getApplication())) {
             SandboxFiles.ensureRoot(SandboxFiles.resolveRoot(stored))?.let { _events.tryEmit(it) }
         }
-        updateData { it.copy(settings = it.settings.copy(sandboxPath = stored)) }
+        updateSettings { it.copy(sandboxPath = stored) }
     }
 
     fun setAutoFollowStreaming(enabled: Boolean) {
-        updateData { it.copy(settings = it.settings.copy(autoFollowStreaming = enabled)) }
+        updateSettings { it.copy(autoFollowStreaming = enabled) }
     }
 
-    /** 对话字体大小：只接受 0.8–1.6，吸附到 0.05 档位，避免滑杆浮点噪声写进存档。 */
     fun setChatFontScale(scale: Float) {
         val safe = (scale.coerceIn(0.8f, 1.6f) * 20).roundToInt() / 20f
-        updateData { it.copy(settings = it.settings.copy(chatFontScale = safe)) }
+        updateSettings { it.copy(chatFontScale = safe) }
     }
 
-    /** lean 编译 Agent 只有在服务地址与 Key 都填好后才允许开启。 */
     fun setLeanAgentEnabled(enabled: Boolean) {
         if (enabled) {
-            val settings = _data.value.settings
+            val settings = _settings.value
             if (settings.leanServerUrl.isBlank() || settings.leanApiKey.isBlank()) {
                 _events.tryEmit("请先填写 lean 服务地址和 Key，再开启 lean 编译 Agent")
                 return
             }
         }
-        updateData { it.copy(settings = it.settings.copy(leanAgentEnabled = enabled)) }
+        updateSettings { it.copy(leanAgentEnabled = enabled) }
     }
 
     fun setLeanServerUrl(url: String) {
         val clean = LeanClient.normalizeBaseUrl(url)
         val disable = clean.isBlank()
-        updateData {
+        updateSettings {
             it.copy(
-                settings = it.settings.copy(
-                    leanServerUrl = clean,
-                    leanAgentEnabled = if (disable) false else it.settings.leanAgentEnabled
-                )
+                leanServerUrl = clean,
+                leanAgentEnabled = if (disable) false else it.leanAgentEnabled
             )
         }
     }
 
     fun setLeanApiKey(key: String) {
         val clean = key.trim()
-        updateData {
+        updateSettings {
             it.copy(
-                settings = it.settings.copy(
-                    leanApiKey = clean,
-                    leanAgentEnabled = if (clean.isEmpty()) false else it.settings.leanAgentEnabled
-                )
+                leanApiKey = clean,
+                leanAgentEnabled = if (clean.isEmpty()) false else it.leanAgentEnabled
             )
         }
     }
 
-    /** 设置页「测试连接」：带上当前配置打一次 /health。 */
     fun testLeanConnection() {
-        val settings = _data.value.settings
+        val settings = _settings.value
         val config = LeanClient.LeanConfig(settings.leanServerUrl, settings.leanApiKey)
         viewModelScope.launch {
             val result = LeanClient.ping(config)
@@ -1070,87 +1347,99 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDrawingCanvasSize(size: Int) {
         val safe = size.coerceIn(320, 1600)
-        updateData { it.copy(settings = it.settings.copy(drawingCanvasSize = safe)) }
+        updateSettings { it.copy(drawingCanvasSize = safe) }
     }
 
     fun createFolder(name: String): String? {
         val clean = name.trim()
         if (clean.isEmpty()) return null
-        val existing = _data.value.folders.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+        val existing = _folders.value.firstOrNull { it.name.equals(clean, ignoreCase = true) }
         if (existing != null) return existing.id
         val folder = ConversationFolder(
             id = UUID.randomUUID().toString(),
             name = clean.take(24),
-            sortOrder = _data.value.folders.size
+            sortOrder = _folders.value.size
         )
-        updateData { it.copy(folders = it.folders + folder) }
+        _folders.update { it + folder }
+        markSettingsDirty()
         return folder.id
     }
 
     fun renameFolder(folderId: String, name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
-        updateData { data ->
-            data.copy(folders = data.folders.map {
-                if (it.id == folderId) it.copy(name = clean.take(24)) else it
-            })
+        _folders.update { list ->
+            list.map { if (it.id == folderId) it.copy(name = clean.take(24)) else it }
         }
+        markSettingsDirty()
     }
 
     fun deleteFolder(folderId: String) {
-        updateData { data ->
-            data.copy(
-                folders = data.folders.filterNot { it.id == folderId },
-                conversations = data.conversations.map {
-                    if (it.folderId == folderId) it.copy(folderId = null) else it
-                }
+        _folders.update { list -> list.filterNot { it.id == folderId } }
+        markSettingsDirty()
+        val affected = _conversationIndex.value.filter { it.folderId == folderId }.map { it.id }
+        for (id in affected) {
+            updateConversationMetaOnly(
+                id = id,
+                metaTransform = { it.copy(folderId = null) },
+                convTransform = { it.copy(folderId = null) }
             )
         }
     }
 
     fun moveConversation(conversationId: String, folderId: String?) {
-        updateConversation(conversationId) { it.copy(folderId = folderId) }
+        updateConversationMetaOnly(
+            id = conversationId,
+            metaTransform = { it.copy(folderId = folderId) },
+            convTransform = { it.copy(folderId = folderId) }
+        )
     }
 
     fun togglePinned(conversationId: String) {
-        updateConversation(conversationId) { it.copy(pinned = !it.pinned) }
+        updateConversationMetaOnly(
+            id = conversationId,
+            metaTransform = { it.copy(pinned = !it.pinned) },
+            convTransform = { it.copy(pinned = !it.pinned) }
+        )
     }
 
     fun renameConversation(conversationId: String, name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
-        updateConversation(conversationId) {
-            it.copy(title = clean.take(40), titleGenerated = true)
-        }
+        val safe = clean.take(40)
+        updateConversationMetaOnly(
+            id = conversationId,
+            metaTransform = { it.copy(title = safe, titleGenerated = true) },
+            convTransform = { it.copy(title = safe, titleGenerated = true) }
+        )
     }
 
     fun deleteConversation(conversationId: String) {
         if (_activeId.value == conversationId) {
+            openJob?.cancel()
             if (generationJob?.isActive == true) generationJob?.cancel()
             _activeId.value = null
         }
-        updateData { data -> data.copy(conversations = data.conversations.filterNot { it.id == conversationId }) }
+        _conversationIndex.update { list -> list.filterNot { it.id == conversationId } }
+        _loadedConversations.update { map -> map - conversationId }
+        synchronized(loadedOrder) { loadedOrder.remove(conversationId) }
+        markConversationDeleted(conversationId)
     }
 
     fun updateProvider(provider: ProviderConfig) {
-        updateData { data ->
-            val isActive = data.settings.activeProviderId == provider.id
-            var model = data.settings.activeModel
+        updateSettings { settings ->
+            val isActive = settings.activeProviderId == provider.id
+            var model = settings.activeModel
             if (isActive) {
                 model = if (provider.models.contains(model)) model else provider.displayModel
             }
-            data.copy(settings = data.settings.copy(
-                providers = data.settings.providers.map { if (it.id == provider.id) provider else it },
+            settings.copy(
+                providers = settings.providers.map { if (it.id == provider.id) provider else it },
                 activeModel = model
-            ))
+            )
         }
     }
 
-    /**
-     * 新建服务商。以前这里直接把 name / baseUrl / 模型写成示例值塞进输入框，
-     * 用户得先删掉 "https://api.example.com/v1" 才能填自己的地址——现在只写入
-     * 用户真正填过的内容，示例值退到 placeholder。
-     */
     fun addProvider(
         name: String,
         baseUrl: String,
@@ -1168,9 +1457,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             models = models,
             defaultModel = models.first(),
             kind = "custom",
-            colorIndex = _data.value.settings.providers.size
+            colorIndex = _settings.value.providers.size
         )
-        updateData { it.copy(settings = it.settings.copy(providers = it.settings.providers + provider)) }
+        updateSettings { it.copy(providers = it.providers + provider) }
         return provider.id
     }
 
@@ -1185,47 +1474,49 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteProvider(providerId: String) {
-        val settings = _data.value.settings
+        val settings = _settings.value
         if (settings.providers.size <= 1) return
         val remaining = settings.providers.filterNot { it.id == providerId }
         val active = if (settings.activeProviderId == providerId) remaining.first() else null
-        updateData {
-            it.copy(settings = it.settings.copy(
+        updateSettings {
+            it.copy(
                 providers = remaining,
-                activeProviderId = active?.id ?: settings.activeProviderId,
-                activeModel = active?.displayModel ?: settings.activeModel
-            ))
+                activeProviderId = active?.id ?: it.activeProviderId,
+                activeModel = active?.displayModel ?: it.activeModel
+            )
         }
     }
 
     fun setActiveProvider(providerId: String) {
-        val provider = _data.value.settings.providers.firstOrNull { it.id == providerId } ?: return
-        updateData { it.copy(settings = it.settings.copy(
-            activeProviderId = provider.id,
-            activeModel = provider.displayModel
-        )) }
+        val provider = _settings.value.providers.firstOrNull { it.id == providerId } ?: return
+        updateSettings {
+            it.copy(
+                activeProviderId = provider.id,
+                activeModel = provider.displayModel
+            )
+        }
     }
 
     fun setActiveModel(model: String) {
-        updateData { it.copy(settings = it.settings.copy(activeModel = model)) }
+        updateSettings { it.copy(activeModel = model) }
     }
 
     fun setSearchKey(key: String) {
-        updateData { it.copy(settings = it.settings.copy(searchApiKey = key)) }
+        updateSettings { it.copy(searchApiKey = key) }
     }
 
     fun setSearchCount(count: Int) {
-        updateData { it.copy(settings = it.settings.copy(searchCount = count.coerceIn(1, 20))) }
+        updateSettings { it.copy(searchCount = count.coerceIn(1, 20)) }
     }
 
     fun organizeWithAi() {
         if (_organize.value.running) return
-        val data = _data.value
-        if (data.conversations.isEmpty()) {
+        val indexList = _conversationIndex.value
+        if (indexList.isEmpty()) {
             _organize.value = OrganizeUiState(error = "还没有可以整理的会话。")
             return
         }
-        val settings = data.settings
+        val settings = _settings.value
         val provider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
         if (provider == null) {
             _organize.value = OrganizeUiState(error = "请先在设置中选择一个模型服务商。")
@@ -1235,7 +1526,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         organizeJob?.cancel()
         organizeJob = viewModelScope.launch {
             try {
-                val titles = data.conversations.take(200).joinToString("\n") { conv ->
+                val titles = indexList.take(200).joinToString("\n") { conv ->
                     "- id=${conv.id} | 标题=${conv.title.replace("\n", " ").take(60)} | 最近更新=${TimeUtils.formatDateTime(conv.updatedAt)}"
                 }
                 val prompt = """
@@ -1267,15 +1558,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                     onContent = { builder.append(it) }
                 )
-                val plan = parseOrganizePlan(builder.toString(), data.conversations.map { it.id }.toSet())
+                val plan = parseOrganizePlan(builder.toString(), indexList.map { it.id }.toSet())
                 if (plan.isEmpty()) {
                     _organize.value = OrganizeUiState(error = "AI 返回的内容不是可识别的整理方案，请重试。")
                     return@launch
                 }
                 applyOrganizePlan(plan)
-                _organize.value = OrganizeUiState(
-                    result = "已整理为 ${plan.size} 个文件夹"
-                )
+                _organize.value = OrganizeUiState(result = "已整理为 ${plan.size} 个文件夹")
             } catch (e: ApiCallException) {
                 _organize.value = OrganizeUiState(
                     error = "${e.info.label}：${e.info.summary}\n${e.info.detail}"
@@ -1360,12 +1649,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             newFolders += folder
             aiFolder.ids.forEach { convFolder[it] = folder.id }
         }
-        updateData { data ->
-            data.copy(
-                folders = newFolders,
-                conversations = data.conversations.map {
-                    it.copy(folderId = convFolder[it.id])
-                }
+        _folders.value = newFolders
+        markSettingsDirty()
+        val allIds = _conversationIndex.value.map { it.id }
+        for (id in allIds) {
+            val folderId = convFolder[id]
+            updateConversationMetaOnly(
+                id = id,
+                metaTransform = { it.copy(folderId = folderId) },
+                convTransform = { it.copy(folderId = folderId) }
             )
         }
     }
@@ -1376,7 +1668,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------- 复杂分支对话 ----------------
 
-    /** 新会话是否开启「复杂分支对话」；已进入会话后不能改。 */
     fun setBranchMode(enabled: Boolean) {
         if (_activeId.value != null) {
             _events.tryEmit("分支模式只在新会话开始时选择")
@@ -1401,8 +1692,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             .toHashSet()
-        // 还没挂到任何节点上的最后一条提问（正在等回答）也要显示；
-        // 已经挂了节点的提问属于别的分支，不能漏进当前视图。
         val attachedUserIds = conversation.nodes.map { it.userMessageId }.toHashSet()
         val pendingUser = conversation.messages.lastOrNull {
             it.role == "user" && !it.internal && it.id !in attachedUserIds
@@ -1413,7 +1702,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 从给定根节点沿 parentIds 向上回溯，返回全部祖先（含根），按时间升序。 */
     private fun ancestors(nodes: List<BranchNode>, roots: List<String>): List<BranchNode> {
         val byId = nodes.associateBy { it.id }
         val seen = LinkedHashMap<String, BranchNode>()
@@ -1443,7 +1731,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 合并分支时把拓扑关系也写进上下文，模型才知道这些内容分别来自哪条线。 */
     private fun branchTopologyText(conversation: Conversation, parents: List<String>): String {
         val involved = ancestors(conversation.nodes, parents)
         if (involved.isEmpty()) return ""
@@ -1461,7 +1748,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return builder.toString().trim()
     }
 
-    /** 一轮问答结束后登记成节点；同一轮重复生成时更新而不是新增。 */
     private fun attachBranchNode(
         conversationId: String,
         userMessage: ChatMessage?,
@@ -1501,17 +1787,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 自动布局：按层分 y、按叶子分 x，用户拖过的节点保持原位。 */
-    /**
-     * 按层级重新排布节点。返回 null 表示这张图目前排不了（存在环），调用方应放弃并提示用户。
-     *
-     * 规则：
-     * 1. 深度 = 最长路径深度（0 起），同一深度的节点落在同一行，按创建顺序从左到右。
-     * 2. 普通合并（两个同一行的节点汇合）：新节点落在下一行，横向位置由同层顺序自然决定。
-     * 3. 「回卷合并」（把一个非末端节点与它自己下游的某个节点合并，例如 1-2-3-4 再把 2 和 4 合并）：
-     *    深度演算会退化成一条直线，所以这类节点改为落在**最深的那个父节点所在行**，并排到该行最右侧，
-     *    这样图上看得出它是从两条线拉过来的分叉，而不是链的延续。
-     */
     private fun layoutNodes(nodes: List<BranchNode>): List<BranchNode>? {
         if (nodes.isEmpty()) return nodes
         val byId = nodes.associateBy { it.id }
@@ -1538,7 +1813,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         nodes.forEach { if (depthOf(it.id, mutableSetOf()) < 0) return null }
 
-        // 回卷合并检测：某个父亲是另一个父亲的祖先，说明这条边跨过了已有的下游链路。
         fun isAncestor(candidate: String, of: String): Boolean {
             val seen = HashSet<String>()
             val queue = ArrayDeque<String>()
@@ -1566,7 +1840,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (wrapped.isNotEmpty()) {
-            // 被回卷合并影响的下游节点，深度需要重新按「父节点深度 +1」放宽。
             val relaxed = mutableMapOf<String, Int>()
             fun relax(id: String, visiting: MutableSet<String>): Int {
                 relaxed[id]?.let { return it }
@@ -1589,13 +1862,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val xs = mutableMapOf<String, Float>()
         val nodeWidth = 132f
         rows.forEach { (_, ids) ->
-            // 先给普通节点按创建顺序排成一行
             var column = 0f
             ids.filter { it !in wrapped }.forEach { id ->
                 xs[id] = column
                 column += NODE_X_GAP
             }
-            // 回卷合并的节点贴在自己最深父节点的右侧，尽量少占横向空间
             ids.filter { it in wrapped }.forEach { id ->
                 val parents = byId[id]?.parentIds.orEmpty().filter { byId.containsKey(it) }
                 val base = parents.mapNotNull { xs[it] }.maxOrNull() ?: 0f
@@ -1620,7 +1891,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 选中节点后，下一条提问会以它们为父节点开启新分支（1 个＝从该节点续写新分支，多个＝合并上游）。 */
     fun createBranchFromNodes(nodeIds: List<String>) {
         val conv = activeConversation.value ?: return
         if (!conv.complexBranching) return
@@ -1645,7 +1915,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         moveBranchNodes(mapOf(nodeId to (x to y)))
     }
 
-    /** 一次性写回多个节点的位置（拖动一个节点时它的下游子树会一起移动）。 */
     fun moveBranchNodes(moves: Map<String, Pair<Float, Float>>) {
         if (moves.isEmpty()) return
         val conv = activeConversation.value ?: return
@@ -1659,7 +1928,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 一键整理画布：丢掉手工位置，按层级重新排布，让分支不重叠。 */
     fun tidyBranchLayout() {
         val conv = activeConversation.value ?: return
         if (conv.nodes.isEmpty()) return
@@ -1673,11 +1941,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _events.tryEmit("画布已整理")
     }
 
-    /** 该节点及其全部下游节点 id（删除前用于提示会一起删掉多少）。 */
     fun branchDownstreamIds(nodeId: String): List<String> {
         val conv = activeConversation.value ?: return emptyList()
         val children = mutableMapOf<String, MutableList<String>>()
-        conv.nodes.forEach { node -> node.parentIds.forEach { parent -> children.getOrPut(parent) { mutableListOf() } += node.id } }
+        conv.nodes.forEach { node ->
+            node.parentIds.forEach { parent ->
+                children.getOrPut(parent) { mutableListOf() } += node.id
+            }
+        }
         val result = LinkedHashSet<String>()
         val queue = ArrayDeque<String>()
         queue.addLast(nodeId)
@@ -1709,7 +1980,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _events.tryEmit(if (remove.size > 1) "已删除 ${remove.size} 个节点" else "已删除节点")
     }
 
-    /** 跳到某个节点继续对话（下游内容会重新变成“当前分支”）。 */
     fun jumpToBranchNode(nodeId: String) {
         val conv = activeConversation.value ?: return
         if (conv.nodes.none { it.id == nodeId }) return
@@ -1717,4 +1987,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissEvent() {}
+
+    override fun onCleared() {
+        flushDirtyToDisk()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val MAX_CACHED_CONVERSATIONS = 8
+        private val WHITESPACE_REGEX_VM = Regex("\\s+")
+    }
 }

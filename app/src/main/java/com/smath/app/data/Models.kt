@@ -197,6 +197,14 @@ data class ApiErrorInfo(
     val retryable: Boolean = true
 )
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
+data class LiveUsage(
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val cachedTokens: Long = 0L
+)
+
 data class ContextReference(
     val id: String = "",
     val title: String = "",
@@ -205,7 +213,7 @@ data class ContextReference(
     val kind: String = "message"
 ) {
     val preview: String
-        get() = content.replace(Regex("\\s+"), " ").trim()
+        get() = content.replace(WHITESPACE_REGEX, " ").trim()
 }
 
 /** OpenAI 兼容 function calling 的一次调用。参数保留原始 JSON，便于重放与排错。 */
@@ -290,8 +298,43 @@ data class BranchNode(
     val y: Float? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
-    val snippet: String get() = question.replace(Regex("\\s+"), " ").trim()
+    val snippet: String get() = question.replace(WHITESPACE_REGEX, " ").trim()
 }
+
+/**
+ * 侧边栏与索引使用的轻量会话元数据：打开应用和渲染抽屉时无需把历史正文全量读入内存。
+ */
+data class ConversationMeta(
+    val id: String,
+    val title: String = "新对话",
+    val titleGenerated: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val presetId: String = "",
+    val presetName: String = "",
+    val stageLabel: String = "",
+    val styles: List<String> = emptyList(),
+    val folderId: String? = null,
+    val pinned: Boolean = false,
+    val complexBranching: Boolean = false,
+    val messageCount: Int = 0
+)
+
+fun Conversation.toMeta(): ConversationMeta = ConversationMeta(
+    id = id,
+    title = title,
+    titleGenerated = titleGenerated,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    presetId = presetId,
+    presetName = presetName,
+    stageLabel = stageLabel,
+    styles = styles,
+    folderId = folderId,
+    pinned = pinned,
+    complexBranching = complexBranching,
+    messageCount = messages.count { !it.internal && (it.role == "user" || it.role == "assistant") }
+)
 
 data class Conversation(
     val id: String,

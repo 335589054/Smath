@@ -64,8 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.smath.app.data.Conversation
 import com.smath.app.data.ConversationFolder
+import com.smath.app.data.ConversationMeta
 import com.smath.app.data.ListMode
 import com.smath.app.util.TimeUtils
 import kotlinx.coroutines.delay
@@ -77,19 +77,31 @@ fun ConversationDrawer(
     onClose: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val data by viewModel.data.collectAsStateWithLifecycle()
+    val drawerState by viewModel.drawerState.collectAsStateWithLifecycle()
     val organize by viewModel.organize.collectAsStateWithLifecycle()
-    val settings = data.settings
-    val conversations = data.conversations
-    val folders = data.folders.sortedBy { it.sortOrder }
+    val listMode = drawerState.listMode
+    val conversations = drawerState.conversations
+    val folders = remember(drawerState.folders) { drawerState.folders.sortedBy { it.sortOrder } }
+    val folderIds = remember(folders) { folders.map { it.id }.toHashSet() }
+    val pinned = remember(conversations) { conversations.filter { it.pinned }.sortedByDescending { it.updatedAt } }
+    val unpinned = remember(conversations) { conversations.filterNot { it.pinned }.sortedByDescending { it.updatedAt } }
+    val unpinnedByFolder = remember(unpinned) { unpinned.groupBy { it.folderId } }
+    val folderCounts = remember(conversations) { conversations.groupingBy { it.folderId }.eachCount() }
+    val ungrouped = remember(unpinned, folderIds) {
+        unpinned.filter { it.folderId == null || it.folderId !in folderIds }
+    }
+    val dateGroups = remember(unpinned, listMode) {
+        if (listMode == ListMode.DATE) unpinned.groupBy { TimeUtils.dateGroup(it.updatedAt) }
+        else emptyMap()
+    }
 
     var collapsedFolders by remember { mutableStateOf(setOf<String>()) }
     var showNewFolder by remember { mutableStateOf(false) }
     var folderRenameTarget by remember { mutableStateOf<ConversationFolder?>(null) }
     var folderDeleteTarget by remember { mutableStateOf<ConversationFolder?>(null) }
-    var renameTarget by remember { mutableStateOf<Conversation?>(null) }
-    var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
-    var moveTarget by remember { mutableStateOf<Conversation?>(null) }
+    var renameTarget by remember { mutableStateOf<ConversationMeta?>(null) }
+    var deleteTarget by remember { mutableStateOf<ConversationMeta?>(null) }
+    var moveTarget by remember { mutableStateOf<ConversationMeta?>(null) }
 
     LaunchedEffect(organize.result) {
         if (organize.result != null) {
@@ -174,13 +186,13 @@ fun ConversationDrawer(
             ) {
                 ModePill(
                     text = "文件夹",
-                    selected = settings.listMode == ListMode.FOLDERS,
+                    selected = listMode == ListMode.FOLDERS,
                     onClick = { viewModel.setListMode(ListMode.FOLDERS) }
                 )
                 Spacer(Modifier.width(6.dp))
                 ModePill(
                     text = "日期",
-                    selected = settings.listMode == ListMode.DATE,
+                    selected = listMode == ListMode.DATE,
                     onClick = { viewModel.setListMode(ListMode.DATE) }
                 )
                 Spacer(Modifier.weight(1f))
@@ -231,9 +243,6 @@ fun ConversationDrawer(
                 modifier = Modifier.padding(top = 6.dp),
                 color = MaterialTheme.colorScheme.outlineVariant
             )
-
-            val pinned = conversations.filter { it.pinned }.sortedByDescending { it.updatedAt }
-            val unpinned = conversations.filterNot { it.pinned }.sortedByDescending { it.updatedAt }
 
             LazyColumn(
                 modifier = Modifier
@@ -291,14 +300,14 @@ fun ConversationDrawer(
                     }
                 }
 
-                if (settings.listMode == ListMode.FOLDERS) {
+                if (listMode == ListMode.FOLDERS) {
                     folders.forEach { folder ->
                         val expanded = folder.id !in collapsedFolders
-                        val children = unpinned.filter { it.folderId == folder.id }
+                        val children = unpinnedByFolder[folder.id].orEmpty()
                         item(key = "folder_${folder.id}") {
                             FolderHeader(
                                 folder = folder,
-                                count = conversations.count { it.folderId == folder.id },
+                                count = folderCounts[folder.id] ?: 0,
                                 expanded = expanded,
                                 onToggle = {
                                     collapsedFolders = if (expanded) collapsedFolders + folder.id
@@ -326,9 +335,6 @@ fun ConversationDrawer(
                             }
                         }
                     }
-                    val ungrouped = unpinned.filter { conversation ->
-                        conversation.folderId == null || folders.none { it.id == conversation.folderId }
-                    }
                     if (ungrouped.isNotEmpty() || folders.isNotEmpty()) {
                         item(key = "ungrouped_header") {
                             DrawerSectionHeader("未分类", ungrouped.size)
@@ -351,7 +357,7 @@ fun ConversationDrawer(
                 } else {
                     val groups = listOf("今天", "昨天", "本周", "本月", "更早")
                     groups.forEach { group ->
-                        val items = unpinned.filter { TimeUtils.dateGroup(it.updatedAt) == group }
+                        val items = dateGroups[group].orEmpty()
                         if (items.isNotEmpty()) {
                             item(key = "date_${group}") {
                                 DrawerSectionHeader(group, items.size)
@@ -645,7 +651,7 @@ private fun FolderHeader(
 
 @Composable
 private fun ConversationRow(
-    conversation: Conversation,
+    conversation: ConversationMeta,
     selected: Boolean,
     indented: Boolean = false,
     onClick: () -> Unit,

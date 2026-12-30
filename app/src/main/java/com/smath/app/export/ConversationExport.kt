@@ -106,6 +106,7 @@ object ConversationExport {
         }
         appendLine()
         conversation.messages.forEach { message ->
+            if (message.internal) return@forEach
             if (message.content.isBlank() &&
                 message.imagePaths.isEmpty() &&
                 message.files.isEmpty() &&

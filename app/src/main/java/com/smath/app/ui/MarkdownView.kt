@@ -31,6 +31,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private val SHARED_MARKDOWN_GSON = Gson()
+
 // Lint 对匿名 JS bridge 的已标注方法存在误报；两个入口均已声明 @JavascriptInterface。
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -45,17 +47,14 @@ fun MarkdownView(
     onHeightMeasured: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    // 系统字体缩放 × 应用内字号缩放。暖池复用的视图也要刷成当前倍率，
-    // 否则旧视图带着上一次的缩放回来，同屏消息字号不一致。
     fun zoomOf(view: WebView): Int =
         ((view.resources.displayMetrics.scaledDensity /
             view.resources.displayMetrics.density) * 100 * fontScale).roundToInt()
-    // 首帧就用已知高度，避免 LazyColumn 里条目被回收后重新量高导致的滚动跳变。
     var heightPx by remember { mutableIntStateOf(cachedHeightPx) }
     var ready by remember { mutableStateOf(false) }
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
     val bridgeRef = remember { arrayOfNulls<MarkdownBridge>(1) }
-    val gson = remember { Gson() }
+    val lastRenderedRef = remember { arrayOfNulls<String>(1) }
 
     AndroidView(
         modifier = modifier
@@ -137,9 +136,11 @@ fun MarkdownView(
                     }
                 }
                 if (pooled != null) {
-                    // 暖池视图页面已加载完成：立即渲染当前内容，不等 onPageFinished。
+                    // 暖池视图页面已加载完成：立即渲染当前内容，并记下签名避免 LaunchedEffect 二次重渲。
                     ready = true
-                    val md = gson.toJson(markdown)
+                    val renderKey = "$markdown|$dark|$fontSizeSp|$fontScale"
+                    lastRenderedRef[0] = renderKey
+                    val md = SHARED_MARKDOWN_GSON.toJson(markdown)
                     val sizeScript = fontSizeSp?.let {
                         "var c=document.getElementById('content'); if(c){c.style.fontSize='${it}px';}"
                     }.orEmpty()
@@ -159,11 +160,15 @@ fun MarkdownView(
     LaunchedEffect(markdown, dark, ready, fontSizeSp, fontScale) {
         if (!ready) return@LaunchedEffect
         val view = webViewRef[0] ?: return@LaunchedEffect
+        val renderKey = "$markdown|$dark|$fontSizeSp|$fontScale"
+        if (lastRenderedRef[0] == renderKey) return@LaunchedEffect
         delay(24)
-        // 倍率变化时先刷 textZoom 再重渲：页面里的 ResizeObserver 会把新高度报回来，
-        // 滚动模块按旧值→新值做锚点补偿，不会瞬移。
-        view.settings.textZoom = zoomOf(view)
-        val md = gson.toJson(markdown)
+        lastRenderedRef[0] = renderKey
+        val targetZoom = zoomOf(view)
+        if (view.settings.textZoom != targetZoom) {
+            view.settings.textZoom = targetZoom
+        }
+        val md = SHARED_MARKDOWN_GSON.toJson(markdown)
         val sizeScript = fontSizeSp?.let {
             "var c=document.getElementById('content'); if(c){c.style.fontSize='${it}px';}"
         }.orEmpty()
@@ -184,7 +189,7 @@ fun MarkdownView(
             bridge?.view = null
             view?.let {
                 if (ready && bridge != null) {
-                    // 暖视图回池复用，不 destroy：回收/重进不再触发 WebView 初始化卡顿。
+                    it.evaluateJavascript("var c=document.getElementById('content');if(c)c.innerHTML='';", null)
                     MarkdownWebViewPool.release(it, bridge)
                 } else {
                     it.stopLoading()

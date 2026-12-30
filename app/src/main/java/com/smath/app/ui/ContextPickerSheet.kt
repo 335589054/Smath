@@ -30,7 +30,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -48,13 +52,17 @@ import com.smath.app.util.TimeUtils
 @Composable
 fun ContextPickerSheet(
     active: Conversation?,
-    conversations: List<Conversation>,
+    loadOtherConversations: suspend () -> List<Conversation>,
     selected: List<ContextReference>,
     onDismiss: () -> Unit,
     onToggle: (ContextReference) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedIds = remember(selected) { selected.map { it.id }.toSet() }
+    var conversations by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    LaunchedEffect(active?.id) {
+        conversations = loadOtherConversations()
+    }
     val localRefs = remember(active?.id, active?.messages) {
         active?.messages
             ?.filter { it.content.isNotBlank() && it.error == null }

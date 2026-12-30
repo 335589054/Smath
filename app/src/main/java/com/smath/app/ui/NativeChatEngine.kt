@@ -88,8 +88,14 @@ internal class NativeChatEngine(private val api: ChatApi) {
         var finishReason: String? = null
         var continuations = 0
         var phase = "正在思考"
+        var lastPublishNanos = 0L
 
-        fun publish() {
+        // 流式文本块按 50ms 窗口节流快照，避免每个 token 都执行 StringBuilder.toString() 产生 O(N^2) 分配；
+        // 阶段变更、工具状态、引用、用量与最终完成则 force=true 立即发出。
+        fun publish(force: Boolean = false) {
+            val now = System.nanoTime()
+            if (!force && lastPublishNanos != 0L && now - lastPublishNanos < 50_000_000L) return
+            lastPublishNanos = now
             onState(
                 NativeEngineState(
                     content = visibleContent.toString(),
@@ -103,7 +109,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
                         promptTokens = promptTokens,
                         completionTokens = completionTokens,
                         cachedTokens = cachedTokens,
-                        elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+                        elapsedMs = (now - startedAt) / 1_000_000
                     ),
                     lastPromptTokens = lastPromptTokens,
                     lastCachedTokens = lastCachedTokens,
@@ -132,7 +138,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
             finishReason = null
             var usageRecorded = false
             phase = if (requests == 1) "正在思考" else "正在继续回答"
-            publish()
+            publish(force = true)
 
             val response = api.streamChat(
                 provider = provider,
@@ -144,17 +150,18 @@ internal class NativeChatEngine(private val api: ChatApi) {
                 onReasoning = { chunk ->
                     roundReasoning.append(chunk)
                     visibleReasoning.append(chunk)
-                    publish()
+                    publish(force = false)
                 },
                 onContent = { chunk ->
                     roundContent.append(chunk)
                     visibleContent.append(chunk)
+                    val changed = phase != "正在回答"
                     phase = "正在回答"
-                    publish()
+                    publish(force = changed)
                 },
                 onCitations = { list ->
                     citations = (citations + list).distinctBy { it.url }
-                    publish()
+                    publish(force = true)
                 },
                 onUsage = { prompt, completion, cached ->
                     // 每次 HTTP 请求只累计一次；总量包含本轮全部工具往返。
@@ -167,7 +174,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
                         lastCachedTokens = cached
                         lastCompletionTokens = completion
                         onUsage(prompt, completion, cached)
-                        publish()
+                        publish(force = true)
                     }
                 },
                 onFinish = { finishReason = it },
@@ -207,7 +214,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
                     )
                     events = events + running
                     phase = "正在执行 ${call.name}"
-                    publish()
+                    publish(force = true)
 
                     val execution = ToolRunner.executeNative(
                         call = call,
@@ -237,7 +244,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
                     transcript += toolMessage
                     protocolMessages += toolMessage
                     phase = if (execution.ok) "工具执行完成，正在整理结果" else "工具执行失败，正在处理错误"
-                    publish()
+                    publish(force = true)
                 }
                 continue
             }
@@ -266,7 +273,7 @@ internal class NativeChatEngine(private val api: ChatApi) {
             break
         }
 
-        publish()
+        publish(force = true)
         return NativeGenerationResult(
             content = visibleContent.toString(),
             reasoning = visibleReasoning.toString(),

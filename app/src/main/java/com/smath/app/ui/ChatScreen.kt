@@ -1,52 +1,62 @@
 package com.smath.app.ui
 
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smath.app.data.AgentPreset
+import com.smath.app.data.AppSettings
 import com.smath.app.data.AttachedFile
 import com.smath.app.data.BranchNode
 import com.smath.app.data.ContextReference
 import com.smath.app.data.Conversation
+import com.smath.app.data.TurnStatistics
 import com.smath.app.data.contextWindowFor
 import com.smath.app.data.providerKindColor
 import com.smath.app.util.FileAttachmentUtils
 import com.smath.app.util.ImageUtils
-import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private const val V3_PENDING_NODE_ID = "pending-edit-node"
 
+private data class PaintEditTarget(
+    val paintKey: String,
+    val source: String
+)
+
 /**
- * Smath 3.0 主对话工作台。
+ * Smath 4.0 主对话工作台。
  *
- * 此文件只负责会话状态、系统能力和滚动协调；所有视觉组件位于
- * ChatScreenV3Components.kt。图片裁剪、特殊 Agent、分支拓扑和导出仍使用原模块。
+ * - 聊天滚动区收敛为单常驻 WebView（ChatScrollPane.kt + assets/chat/）；
+ * - 订阅细粒度 StateFlow（settings / activeConversation / activeVisibleMessages / streaming），
+ *   输入草稿状态完全下沉至 [V4ComposerDock]，打字与流式不再引发全屏重组。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,25 +69,21 @@ fun ChatScreen(
     externalDraftImage: String? = null,
     onExternalDraftImageConsumed: () -> Unit = {}
 ) {
-    val data by viewModel.data.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val activeId by viewModel.activeId.collectAsStateWithLifecycle()
     val active by viewModel.activeConversation.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.activeVisibleMessages.collectAsStateWithLifecycle()
     val streamingAll by viewModel.streaming.collectAsStateWithLifecycle()
     val selectedPresetId by viewModel.selectedPresetId.collectAsStateWithLifecycle()
     val branchModeOn by viewModel.branchMode.collectAsStateWithLifecycle()
-    val liveUsage by viewModel.liveUsage.collectAsStateWithLifecycle()
     val compressing by viewModel.compressing.collectAsStateWithLifecycle()
-    val streaming = streamingAll?.takeIf { it.conversationId == active?.id }
-    val settings = data.settings
 
-    var input by remember(active?.id) { mutableStateOf("") }
-    var draftImages by remember(active?.id) { mutableStateOf(emptyList<String>()) }
-    var draftFiles by remember(active?.id) { mutableStateOf(emptyList<AttachedFile>()) }
-    var draftContexts by remember(active?.id) { mutableStateOf(emptyList<ContextReference>()) }
-    val thinkingStates = remember(active?.id) { mutableStateMapOf<String, Boolean>() }
-    val markdownHeights = remember(active?.id) { mutableStateMapOf<String, Int>() }
-    // 高度写入计数器：让“贴底跟随”能感知任何一次量高（含字体落地的二次上报），
-    // 而不只是新缓存键；打开会话首屏量高期间也靠它保持贴在对话结尾。
-    var heightRevision by remember(active?.id) { mutableIntStateOf(0) }
+    val streaming = streamingAll?.takeIf { it.conversationId == active?.id }
+    val loadingConversation = activeId != null && active == null
+
+    var draftImages by remember(activeId) { mutableStateOf(emptyList<String>()) }
+    var draftFiles by remember(activeId) { mutableStateOf(emptyList<AttachedFile>()) }
+    var draftContexts by remember(activeId) { mutableStateOf(emptyList<ContextReference>()) }
 
     var showModelSheet by remember { mutableStateOf(false) }
     var showPresetLibrary by remember { mutableStateOf(false) }
@@ -91,6 +97,7 @@ fun ChatScreen(
     var showJumpSheet by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf("") }
+    var paintEditTarget by remember { mutableStateOf<PaintEditTarget?>(null) }
     var showBranchGraph by remember { mutableStateOf(false) }
     var deleteNodeId by remember { mutableStateOf<String?>(null) }
     var showSummaryDialog by remember { mutableStateOf(false) }
@@ -99,9 +106,7 @@ fun ChatScreen(
     var cameraStartedAt by rememberSaveable { mutableLongStateOf(0L) }
 
     val context = LocalContext.current
-    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    // 聊天滚动模块（ChatScrollPane.kt）自带列表状态与贴底/跳转协调，这里只持控制器。
     val scrollController = rememberChatScrollController()
 
     LaunchedEffect(externalDraftImage) {
@@ -215,30 +220,29 @@ fun ChatScreen(
     }
 
     val displayPresetId = active?.presetId?.takeIf { it.isNotBlank() } ?: selectedPresetId
-    val activePreset = settings.presets.firstOrNull { it.id == displayPresetId } ?: settings.presets.firstOrNull()
-    val chatMessages = viewModel.visibleMessages(active)
-    val isBranchMode = active?.complexBranching == true || (active == null && branchModeOn)
+    val activePreset = remember(settings.presets, displayPresetId) {
+        settings.presets.firstOrNull { it.id == displayPresetId } ?: settings.presets.firstOrNull()
+    }
+    val activeProvider = remember(settings.providers, settings.activeProviderId) {
+        settings.providers.firstOrNull { it.id == settings.activeProviderId }
+    }
+    val isBranchMode = active?.complexBranching == true || (activeId == null && branchModeOn)
     val compressedUpToMessageId = active?.takeIf {
         !it.complexBranching && it.compressedSummary.isNotBlank()
     }?.compressedUpToMessageId
-    // 最终消息已经落库时不再画流式条目：否则两条同 id 的内容会同时出现一帧，页面会先长后短地跳一下。
     val liveStreaming = streaming?.takeIf { live -> chatMessages.none { it.id == live.messageId } }
-    val lastAssistantIndex = chatMessages.indexOfLast { it.isAssistant }
+    val lastAssistantIndex = remember(chatMessages) { chatMessages.indexOfLast { it.isAssistant } }
     val lastAnswerIndex = when {
         liveStreaming != null -> chatMessages.size
         lastAssistantIndex >= 0 -> lastAssistantIndex
         else -> -1
     }
     val canJump = chatMessages.isNotEmpty()
-    val currentNodeLabel = active?.nodes?.firstOrNull { it.id == active?.currentNodeId }?.snippet?.take(18)
+    val currentNodeLabel = remember(active?.nodes, active?.currentNodeId) {
+        active?.nodes?.firstOrNull { it.id == active?.currentNodeId }?.snippet?.take(18)
+    }
     val atBranchPoint = active?.complexBranching == true && active?.pendingParentIds?.isEmpty() == true &&
         active?.currentNodeId != null && active?.nodes?.lastOrNull()?.id != active?.currentNodeId
-
-    val stats = streaming?.stats ?: active?.lastTurnStats ?: com.smath.app.data.TurnStatistics()
-    val livePrompt = liveUsage?.getOrNull(0) ?: 0L
-    val contextTokens = if (streaming != null && livePrompt > 0L) livePrompt else active?.lastPromptTokens ?: 0L
-    val activeProvider = settings.providers.firstOrNull { it.id == settings.activeProviderId }
-    val contextWindow = contextWindowFor(settings.activeModel, activeProvider)
 
     fun openPresetConfiguration(preset: AgentPreset) {
         showPresetLibrary = false
@@ -253,16 +257,16 @@ fun ChatScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     ) {
         V3ChatTopBar(
             title = active?.title ?: "新对话",
             presetName = active?.presetName?.ifBlank { null } ?: activePreset?.name.orEmpty(),
-            providerName = settings.providers.firstOrNull { it.id == settings.activeProviderId }?.name.orEmpty(),
+            providerName = activeProvider?.name.orEmpty(),
             modelName = settings.activeModel,
-            providerColor = providerKindColor(
-                settings.providers.firstOrNull { it.id == settings.activeProviderId }?.kind ?: "custom"
-            ),
+            providerColor = providerKindColor(activeProvider?.kind ?: "custom"),
             onMenu = onMenu,
             onNewChat = {
                 viewModel.newChat()
@@ -286,11 +290,8 @@ fun ChatScreen(
             autoFollowStreaming = settings.autoFollowStreaming,
             showSearchCitations = settings.displaySearchCitations,
             compressedUpToMessageId = compressedUpToMessageId,
+            loadingConversation = loadingConversation,
             onViewCompressedSummary = { showSummaryDialog = true },
-            thinkingStates = thinkingStates,
-            heights = markdownHeights,
-            heightRevision = heightRevision,
-            onHeightRevision = { heightRevision++ },
             controller = scrollController,
             onEditMessage = { message ->
                 editTarget = message.id
@@ -298,6 +299,9 @@ fun ChatScreen(
             },
             onImageClick = { previewImage = it },
             onFileClick = { previewFile = it },
+            onEditPaint = { paintKey, source ->
+                paintEditTarget = PaintEditTarget(paintKey, source)
+            },
             onRetry = {
                 scrollController.requestStick()
                 viewModel.retryLast()
@@ -306,7 +310,7 @@ fun ChatScreen(
                 scrollController.requestStick()
                 viewModel.regenerateLast()
             },
-            welcome = if (chatMessages.isEmpty() && liveStreaming == null) {
+            welcome = if (!loadingConversation && chatMessages.isEmpty() && liveStreaming == null) {
                 {
                     V3Welcome(
                         presets = settings.presets,
@@ -319,73 +323,50 @@ fun ChatScreen(
                     )
                 }
             } else null,
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
         )
 
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 880.dp).fillMaxWidth()) {
-                if (active != null && active?.complexBranching == true &&
-                    (active?.pendingParentIds?.isNotEmpty() == true || atBranchPoint)
-                ) {
-                    V3PendingBranchBanner(
-                        count = active?.pendingParentIds?.size ?: 0,
-                        nodeLabel = if (active?.pendingParentIds?.isNotEmpty() == true) null else currentNodeLabel,
-                        onCancel = if (active?.pendingParentIds?.isNotEmpty() == true) {
-                            { viewModel.cancelPendingBranch() }
-                        } else null,
-                        onOpenGraph = { showBranchGraph = true }
-                    )
-                }
-                V3Composer(
-                    input = input,
-                    onInputChange = { input = it },
-                    images = draftImages,
-                    onRemoveImage = { path -> draftImages = draftImages - path },
-                    onPreviewImage = { previewImage = it },
-                    onAddImage = { showAttachSheet = true },
-                    files = draftFiles,
-                    onRemoveFile = { file -> draftFiles = draftFiles.filterNot { it.id == file.id } },
-                    onPreviewFile = { previewFile = it },
-                    pickingFiles = pickingFiles,
-                    contexts = draftContexts,
-                    onRemoveContext = { ref -> draftContexts = draftContexts.filterNot { it.id == ref.id } },
-                    onAddContext = { showContextSheet = true },
-                    branchMode = active?.complexBranching == true || active == null && branchModeOn,
-                    pendingBranchCount = active?.pendingParentIds?.size ?: 0,
-                    onOpenGraph = {
-                        if (active?.complexBranching == true) showBranchGraph = true else showPresetLibrary = true
-                    },
-                    webSearch = settings.webSearchByDefault,
-                    onToggleSearch = viewModel::setWebSearch,
-                    canViewAnswer = lastAnswerIndex >= 0,
-                    onViewAnswer = { scrollController.jumpToMessage(lastAnswerIndex) },
-                    canJump = canJump,
-                    onOpenJump = { showJumpSheet = true },
-                    canJumpBottom = scrollController.canScrollForward,
-                    onJumpBottom = {
-                        scrollController.requestStick()
-                        scrollController.pinToBottom(scope)
-                    },
-                    generating = streaming != null,
-                    stats = stats,
-                    contextTokens = contextTokens,
-                    contextWindow = contextWindow,
-                    onSend = {
-                        val text = input.trim()
-                        if ((text.isNotEmpty() || draftImages.isNotEmpty() || draftFiles.isNotEmpty()) && streaming == null) {
-                            viewModel.send(text, draftImages, draftContexts, draftFiles)
-                            input = ""
-                            draftImages = emptyList()
-                            draftFiles = emptyList()
-                            draftContexts = emptyList()
-                            keyboard?.hide()
-                            scrollController.requestStick()
-                        }
-                    },
-                    onStop = viewModel::stopGenerating
-                )
-            }
-        }
+        V4ComposerDock(
+            activeId = activeId,
+            active = active,
+            streaming = streaming,
+            settings = settings,
+            activeProviderKindContextWindow = contextWindowFor(settings.activeModel, activeProvider),
+            branchModeOn = branchModeOn,
+            atBranchPoint = atBranchPoint,
+            currentNodeLabel = currentNodeLabel,
+            draftImages = draftImages,
+            onRemoveImage = { path -> draftImages = draftImages - path },
+            onPreviewImage = { previewImage = it },
+            draftFiles = draftFiles,
+            onRemoveFile = { file -> draftFiles = draftFiles.filterNot { it.id == file.id } },
+            onPreviewFile = { previewFile = it },
+            pickingFiles = pickingFiles,
+            draftContexts = draftContexts,
+            onRemoveContext = { ref -> draftContexts = draftContexts.filterNot { it.id == ref.id } },
+            onAddImage = { showAttachSheet = true },
+            onAddContext = { showContextSheet = true },
+            onOpenGraph = {
+                if (active?.complexBranching == true) showBranchGraph = true else showPresetLibrary = true
+            },
+            onCancelPendingBranch = viewModel::cancelPendingBranch,
+            onToggleSearch = viewModel::setWebSearch,
+            canViewAnswer = lastAnswerIndex >= 0,
+            onViewAnswer = { scrollController.jumpToMessage(lastAnswerIndex) },
+            canJump = canJump,
+            onOpenJump = { showJumpSheet = true },
+            scrollController = scrollController,
+            onSendText = { text ->
+                viewModel.send(text, draftImages, draftContexts, draftFiles)
+                draftImages = emptyList()
+                draftFiles = emptyList()
+                draftContexts = emptyList()
+                scrollController.requestStick()
+            },
+            onStop = viewModel::stopGenerating
+        )
     }
 
     if (showBranchGraph) {
@@ -475,6 +456,22 @@ fun ChatScreen(
         )
     }
 
+    paintEditTarget?.let { target ->
+        PaintEditorDialog(
+            initial = target.source,
+            onDismiss = { paintEditTarget = null },
+            onApply = { updatedSource ->
+                val docJson = ChatViewportSerializer.buildPaintDocumentJson(
+                    source = updatedSource,
+                    drawingCanvasSize = settings.drawingCanvasSize,
+                    complete = true
+                )
+                scrollController.updatePaintBlock(target.paintKey, updatedSource, docJson)
+                paintEditTarget = null
+            }
+        )
+    }
+
     if (showModelSheet) {
         ModelPickerSheet(
             settings = settings,
@@ -492,9 +489,9 @@ fun ChatScreen(
         V3PresetLibrarySheet(
             presets = settings.presets,
             selectedPresetId = displayPresetId,
-            selectionEnabled = active == null,
+            selectionEnabled = activeId == null,
             branchMode = active?.complexBranching ?: branchModeOn,
-            branchModeEnabled = active == null,
+            branchModeEnabled = activeId == null,
             onToggleBranchMode = viewModel::setBranchMode,
             onSelect = {
                 viewModel.selectPreset(it)
@@ -509,7 +506,7 @@ fun ChatScreen(
     presetSheetTarget?.let { target ->
         PresetConfigSheet(
             preset = target,
-            locked = !presetSheetIsNew && active != null,
+            locked = !presetSheetIsNew && activeId != null,
             isNew = presetSheetIsNew,
             onDismiss = {
                 presetSheetTarget = null
@@ -531,7 +528,7 @@ fun ChatScreen(
     if (showContextSheet) {
         ContextPickerSheet(
             active = active,
-            conversations = data.conversations,
+            loadOtherConversations = { viewModel.loadRecentConversationsForContext(24) },
             selected = draftContexts,
             onDismiss = { showContextSheet = false },
             onToggle = { ref ->
@@ -567,5 +564,107 @@ fun ChatScreen(
             summary = active?.compressedSummary.orEmpty(),
             onDismiss = { showSummaryDialog = false }
         )
+    }
+}
+
+/**
+ * 独立底部输入坞：持有输入文字 `input` 与读取 `scrollController.canScrollForward`，
+ * 把高频打字和滚动按钮显隐的重组严格隔离在输入框内部，不波及 ChatScreen 与 ChatScrollPane。
+ */
+@Composable
+private fun V4ComposerDock(
+    activeId: String?,
+    active: Conversation?,
+    streaming: StreamingMessage?,
+    settings: AppSettings,
+    activeProviderKindContextWindow: Long,
+    branchModeOn: Boolean,
+    atBranchPoint: Boolean,
+    currentNodeLabel: String?,
+    draftImages: List<String>,
+    onRemoveImage: (String) -> Unit,
+    onPreviewImage: (String) -> Unit,
+    draftFiles: List<AttachedFile>,
+    onRemoveFile: (AttachedFile) -> Unit,
+    onPreviewFile: (AttachedFile) -> Unit,
+    pickingFiles: Boolean,
+    draftContexts: List<ContextReference>,
+    onRemoveContext: (ContextReference) -> Unit,
+    onAddImage: () -> Unit,
+    onAddContext: () -> Unit,
+    onOpenGraph: () -> Unit,
+    onCancelPendingBranch: () -> Unit,
+    onToggleSearch: (Boolean) -> Unit,
+    canViewAnswer: Boolean,
+    onViewAnswer: () -> Unit,
+    canJump: Boolean,
+    onOpenJump: () -> Unit,
+    scrollController: ChatScrollController,
+    onSendText: (String) -> Unit,
+    onStop: () -> Unit
+) {
+    var input by remember(activeId) { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+
+    val stats = streaming?.stats ?: active?.lastTurnStats ?: TurnStatistics()
+    val livePrompt = streaming?.liveUsage?.promptTokens ?: 0L
+    val contextTokens = if (streaming != null && livePrompt > 0L) livePrompt else active?.lastPromptTokens ?: 0L
+
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 880.dp).fillMaxWidth()) {
+            if (active != null && active.complexBranching &&
+                (active.pendingParentIds.isNotEmpty() || atBranchPoint)
+            ) {
+                V3PendingBranchBanner(
+                    count = active.pendingParentIds.size,
+                    nodeLabel = if (active.pendingParentIds.isNotEmpty()) null else currentNodeLabel,
+                    onCancel = if (active.pendingParentIds.isNotEmpty()) onCancelPendingBranch else null,
+                    onOpenGraph = onOpenGraph
+                )
+            }
+            V3Composer(
+                input = input,
+                onInputChange = { input = it },
+                images = draftImages,
+                onRemoveImage = onRemoveImage,
+                onPreviewImage = onPreviewImage,
+                onAddImage = onAddImage,
+                files = draftFiles,
+                onRemoveFile = onRemoveFile,
+                onPreviewFile = onPreviewFile,
+                pickingFiles = pickingFiles,
+                contexts = draftContexts,
+                onRemoveContext = onRemoveContext,
+                onAddContext = onAddContext,
+                branchMode = active?.complexBranching == true || (activeId == null && branchModeOn),
+                pendingBranchCount = active?.pendingParentIds?.size ?: 0,
+                onOpenGraph = onOpenGraph,
+                webSearch = settings.webSearchByDefault,
+                onToggleSearch = onToggleSearch,
+                canViewAnswer = canViewAnswer,
+                onViewAnswer = onViewAnswer,
+                canJump = canJump,
+                onOpenJump = onOpenJump,
+                canJumpBottom = scrollController.canScrollForward,
+                onJumpBottom = {
+                    scrollController.requestStick()
+                    scrollController.pinToBottom(scope)
+                },
+                generating = streaming != null,
+                stats = stats,
+                contextTokens = contextTokens,
+                contextWindow = activeProviderKindContextWindow,
+                onSend = {
+                    val text = input.trim()
+                    if ((text.isNotEmpty() || draftImages.isNotEmpty() || draftFiles.isNotEmpty()) && streaming == null) {
+                        onSendText(text)
+                        input = ""
+                        keyboard?.hide()
+                    }
+                },
+                onStop = onStop
+            )
+        }
     }
 }

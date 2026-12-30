@@ -19,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.smath.app.screenshot.ScreenshotOverlayService
@@ -42,13 +41,12 @@ fun SmathApp(
     initialCropPath: String? = null,
     onInitialCropConsumed: () -> Unit = {}
 ) {
-    val data by viewModel.data.collectAsStateWithLifecycle()
+    val themeState by viewModel.themeState.collectAsStateWithLifecycle()
     val activeId by viewModel.activeId.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val dark = when (data.settings.darkMode) {
+    val dark = when (themeState.darkMode) {
         "light" -> false
         "dark" -> true
         else -> isSystemInDarkTheme()
@@ -60,10 +58,10 @@ fun SmathApp(
         }
     }
 
-    LaunchedEffect(data.settings.screenshotEnabled) {
-        if (data.settings.screenshotEnabled && Settings.canDrawOverlays(context)) {
+    LaunchedEffect(themeState.screenshotEnabled) {
+        if (themeState.screenshotEnabled && Settings.canDrawOverlays(context)) {
             ScreenshotOverlayService.start(context)
-        } else if (!data.settings.screenshotEnabled) {
+        } else if (!themeState.screenshotEnabled) {
             ScreenshotOverlayService.stop(context)
         }
     }

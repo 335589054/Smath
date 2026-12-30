@@ -660,7 +660,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPaintGrid(
 }
 
 @Composable
-private fun PaintEditorDialog(
+internal fun PaintEditorDialog(
     initial: String,
     onDismiss: () -> Unit,
     onApply: (String) -> Unit

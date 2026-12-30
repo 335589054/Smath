@@ -40,6 +40,7 @@ data class ComplexNumber(val re: Double, val im: Double = 0.0) {
 
     fun pow(other: ComplexNumber): ComplexNumber {
         if (other.im == 0.0 && other.re == 0.0) return ComplexNumber(1.0)
+        if (im == 0.0 && re == 0.0 && other.im == 0.0 && other.re > 0.0) return ComplexNumber(0.0)
         if (im == 0.0 && re > 0.0 && other.im == 0.0) {
             return ComplexNumber(re.pow(other.re))
         }
@@ -54,9 +55,41 @@ data class ComplexNumber(val re: Double, val im: Double = 0.0) {
 
 class MathEvalException(message: String, val position: Int = -1) : Exception(message)
 
+/** 预编译后的数学表达式 AST：同一函数采样数千点时无需重复词法/语法解析。 */
+class CompiledMathExpr internal constructor(private val root: ExprNode) {
+    fun eval(x: Double? = null): ComplexNumber {
+        val value = root.eval(x)
+        if (value.re.isNaN() || value.im.isNaN()) throw MathEvalException("结果不是有效数字")
+        return value
+    }
+}
+
+private object CompiledExprCache {
+    private const val MAX_ENTRIES = 256
+    private val map = object : LinkedHashMap<String, CompiledMathExpr>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledMathExpr>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun getOrCompile(expression: String): CompiledMathExpr {
+        synchronized(map) {
+            map[expression]?.let { return it }
+        }
+        val compiled = CompiledMathExpr(ExprCompiler(expression).compile())
+        synchronized(map) {
+            map[expression] = compiled
+        }
+        return compiled
+    }
+}
+
+/** Compiles [expression] into a reusable AST (cached by expression string). */
+fun compileMath(expression: String): CompiledMathExpr =
+    CompiledExprCache.getOrCompile(expression)
+
 /** Evaluates a numeric expression. [x] supplies the variable used by function plots. */
 fun evalMath(expression: String, x: Double? = null): ComplexNumber =
-    ExprParser(expression, x).parse()
+    compileMath(expression).eval(x)
 
 fun formatComplex(value: ComplexNumber): String {
     fun number(v: Double): String {
@@ -98,70 +131,151 @@ private fun ComplexNumber.complexSqrt(): ComplexNumber {
     return ComplexNumber(r * cos(theta), r * sin(theta))
 }
 
-private class ExprParser(
-    private val source: String,
-    private val variableX: Double?
-) {
+internal sealed interface ExprNode {
+    fun eval(x: Double?): ComplexNumber
+
+    class Const(private val value: ComplexNumber) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber = value
+    }
+
+    class VarX(private val startPos: Int) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber =
+            x?.let(::ComplexNumber) ?: throw MathEvalException("这里不允许变量 x", startPos)
+    }
+
+    class Neg(private val inner: ExprNode) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber {
+            val v = inner.eval(x)
+            return ComplexNumber(-v.re, -v.im)
+        }
+    }
+
+    class Binary(private val op: Char, private val left: ExprNode, private val right: ExprNode) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber {
+            val a = left.eval(x)
+            val b = right.eval(x)
+            return when (op) {
+                '+' -> a + b
+                '-' -> a - b
+                '*' -> a * b
+                '/' -> a / b
+                '^' -> a.pow(b)
+                else -> throw MathEvalException("未知运算符“$op”")
+            }
+        }
+    }
+
+    class UnaryFn(private val name: String, private val arg: ExprNode, private val startPos: Int) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber {
+            val z = arg.eval(x)
+            fun realOnly(): Double {
+                if (!z.isReal()) throw MathEvalException("函数 $name 目前只支持实数", startPos)
+                return z.re
+            }
+            return when (name) {
+                "sin" -> ComplexNumber(sin(realOnly()))
+                "cos" -> ComplexNumber(cos(realOnly()))
+                "tan" -> ComplexNumber(tan(realOnly()))
+                "asin" -> ComplexNumber(asin(realOnly()))
+                "acos" -> ComplexNumber(acos(realOnly()))
+                "atan" -> ComplexNumber(atan(realOnly()))
+                "sinh" -> ComplexNumber(sinh(realOnly()))
+                "cosh" -> ComplexNumber(cosh(realOnly()))
+                "tanh" -> ComplexNumber(tanh(realOnly()))
+                "sqrt" -> z.complexSqrt()
+                "abs" -> ComplexNumber(z.magnitude())
+                "exp" -> z.complexExp()
+                "ln" -> z.complexLn()
+                "log10" -> z.complexLn() / LN_10
+                "floor" -> ComplexNumber(floor(realOnly()))
+                "ceil" -> ComplexNumber(ceil(realOnly()))
+                "round" -> ComplexNumber(round(realOnly()))
+                "re" -> ComplexNumber(z.re)
+                "im" -> ComplexNumber(z.im)
+                "conj" -> ComplexNumber(z.re, -z.im)
+                "arg" -> ComplexNumber(atan2(z.im, z.re))
+                else -> throw MathEvalException("未知函数“$name”", startPos)
+            }
+        }
+    }
+
+    class Log2Fn(private val base: ExprNode, private val value: ExprNode) : ExprNode {
+        override fun eval(x: Double?): ComplexNumber =
+            value.eval(x).complexLn() / base.eval(x).complexLn()
+    }
+
+    companion object {
+        private val LN_10 = ComplexNumber(ln(10.0))
+    }
+}
+
+private val KNOWN_UNARY_FUNCTIONS = setOf(
+    "sin", "cos", "tan", "asin", "acos", "atan",
+    "sinh", "cosh", "tanh", "sqrt", "abs", "exp",
+    "ln", "log10", "floor", "ceil", "round",
+    "re", "im", "conj", "arg"
+)
+
+private class ExprCompiler(private val source: String) {
     private var pos = 0
 
-    fun parse(): ComplexNumber {
+    fun compile(): ExprNode {
         if (source.isBlank()) throw MathEvalException("表达式为空", 0)
-        val value = parseAddSub()
+        val node = parseAddSub()
         skipSpaces()
         if (pos < source.length) throw MathEvalException("无法识别的字符“${source[pos]}”", pos)
-        if (value.re.isNaN() || value.im.isNaN()) throw MathEvalException("结果不是有效数字")
-        return value
+        return node
     }
 
-    private fun parseAddSub(): ComplexNumber {
-        var value = parseMulDiv()
+    private fun parseAddSub(): ExprNode {
+        var node = parseMulDiv()
         while (true) {
             skipSpaces()
-            when {
-                match('+') -> value += parseMulDiv()
-                match('-') -> value -= parseMulDiv()
-                else -> return value
+            node = when {
+                match('+') -> ExprNode.Binary('+', node, parseMulDiv())
+                match('-') -> ExprNode.Binary('-', node, parseMulDiv())
+                else -> return node
             }
         }
     }
 
-    private fun parseMulDiv(): ComplexNumber {
-        var value = parseUnary()
+    private fun parseMulDiv(): ExprNode {
+        var node = parseUnary()
         while (true) {
             skipSpaces()
-            when {
-                match('*') -> value *= parseUnary()
-                match('/') -> value /= parseUnary()
+            node = when {
+                match('*') -> ExprNode.Binary('*', node, parseUnary())
+                match('/') -> ExprNode.Binary('/', node, parseUnary())
                 // 2x, 2pi, 3i, 2(x+1) 这样的隐式乘法。
                 pos < source.length && (source[pos].isLetterOrDigit() || source[pos] == '(') -> {
-                    value *= parseUnary()
+                    ExprNode.Binary('*', node, parseUnary())
                 }
-                else -> return value
+                else -> return node
             }
         }
     }
 
-    private fun parseUnary(): ComplexNumber {
+    private fun parseUnary(): ExprNode {
         skipSpaces()
         if (match('+')) return parseUnary()
-        if (match('-')) return ComplexNumber(-1.0) * parseUnary()
+        if (match('-')) return ExprNode.Neg(parseUnary())
         return parsePower()
     }
 
-    private fun parsePower(): ComplexNumber {
+    private fun parsePower(): ExprNode {
         val base = parsePrimary()
         skipSpaces()
-        return if (match('^')) base.pow(parseUnary()) else base
+        return if (match('^')) ExprNode.Binary('^', base, parseUnary()) else base
     }
 
-    private fun parsePrimary(): ComplexNumber {
+    private fun parsePrimary(): ExprNode {
         skipSpaces()
         if (pos >= source.length) throw MathEvalException("表达式意外结束", pos)
         if (match('(')) {
-            val value = parseAddSub()
+            val node = parseAddSub()
             skipSpaces()
             if (!match(')')) throw MathEvalException("缺少右括号", pos)
-            return value
+            return node
         }
         if (source[pos].isDigit() || (source[pos] == '.' && pos + 1 < source.length && source[pos + 1].isDigit())) {
             return parseNumber()
@@ -172,7 +286,7 @@ private class ExprParser(
         throw MathEvalException("无法识别的字符“${source[pos]}”", pos)
     }
 
-    private fun parseNumber(): ComplexNumber {
+    private fun parseNumber(): ExprNode {
         val start = pos
         while (pos < source.length && source[pos].isDigit()) pos++
         if (pos < source.length && source[pos] == '.') {
@@ -189,16 +303,16 @@ private class ExprParser(
         }
         val text = source.substring(start, pos)
         val value = text.toDoubleOrNull() ?: throw MathEvalException("无效数字“$text”", start)
-        return ComplexNumber(value)
+        return ExprNode.Const(ComplexNumber(value))
     }
 
-    private fun parseIdentifier(): ComplexNumber {
+    private fun parseIdentifier(): ExprNode {
         val start = pos
         while (pos < source.length && (source[pos].isLetterOrDigit() || source[pos] == '_')) pos++
         val name = source.substring(start, pos)
         skipSpaces()
         if (match('(')) {
-            val args = mutableListOf<ComplexNumber>()
+            val args = mutableListOf<ExprNode>()
             if (!peek(')')) {
                 while (true) {
                     args += parseAddSub()
@@ -208,51 +322,20 @@ private class ExprParser(
             }
             skipSpaces()
             if (!match(')')) throw MathEvalException("函数 $name 缺少右括号", pos)
-            return call(name, args, start)
+            val lower = name.lowercase()
+            if (lower == "log" && args.size == 2) {
+                return ExprNode.Log2Fn(args[0], args[1])
+            }
+            if (args.size != 1) throw MathEvalException("函数 $name 需要 1 个参数", start)
+            if (lower !in KNOWN_UNARY_FUNCTIONS) throw MathEvalException("未知函数“$name”", start)
+            return ExprNode.UnaryFn(lower, args[0], start)
         }
         return when (name.lowercase()) {
-            "pi" -> ComplexNumber(PI)
-            "e" -> ComplexNumber(Math.E)
-            "i", "j" -> ComplexNumber(0.0, 1.0)
-            "x" -> variableX?.let(::ComplexNumber)
-                ?: throw MathEvalException("这里不允许变量 x", start)
+            "pi" -> ExprNode.Const(ComplexNumber(PI))
+            "e" -> ExprNode.Const(ComplexNumber(Math.E))
+            "i", "j" -> ExprNode.Const(ComplexNumber(0.0, 1.0))
+            "x" -> ExprNode.VarX(start)
             else -> throw MathEvalException("未知的符号“$name”", start)
-        }
-    }
-
-    private fun call(name: String, args: List<ComplexNumber>, start: Int): ComplexNumber {
-        if (name.lowercase() == "log" && args.size == 2) {
-            return args[1].complexLn() / args[0].complexLn()
-        }
-        if (args.size != 1) throw MathEvalException("函数 $name 需要 1 个参数", start)
-        val z = args[0]
-        fun realOnly(): Double {
-            if (!z.isReal()) throw MathEvalException("函数 $name 目前只支持实数", start)
-            return z.re
-        }
-        return when (name.lowercase()) {
-            "sin" -> ComplexNumber(sin(realOnly()))
-            "cos" -> ComplexNumber(cos(realOnly()))
-            "tan" -> ComplexNumber(tan(realOnly()))
-            "asin" -> ComplexNumber(asin(realOnly()))
-            "acos" -> ComplexNumber(acos(realOnly()))
-            "atan" -> ComplexNumber(atan(realOnly()))
-            "sinh" -> ComplexNumber(sinh(realOnly()))
-            "cosh" -> ComplexNumber(cosh(realOnly()))
-            "tanh" -> ComplexNumber(tanh(realOnly()))
-            "sqrt" -> z.complexSqrt()
-            "abs" -> ComplexNumber(z.magnitude())
-            "exp" -> z.complexExp()
-            "ln" -> z.complexLn()
-            "log10" -> z.complexLn() / ComplexNumber(ln(10.0))
-            "floor" -> ComplexNumber(floor(realOnly()))
-            "ceil" -> ComplexNumber(ceil(realOnly()))
-            "round" -> ComplexNumber(round(realOnly()))
-            "re" -> ComplexNumber(z.re)
-            "im" -> ComplexNumber(z.im)
-            "conj" -> ComplexNumber(z.re, -z.im)
-            "arg" -> ComplexNumber(atan2(z.im, z.re))
-            else -> throw MathEvalException("未知函数“$name”", start)
         }
     }
 

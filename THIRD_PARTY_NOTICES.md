@@ -13,5 +13,6 @@ Smath bundles or depends on the following open-source components. Their licenses
 | OkHttp | 4.12.0 | Apache-2.0 | https://square.github.io/okhttp |
 | Gson | 2.10.1 | Apache-2.0 | https://github.com/google/gson |
 | Coil | 2.7.0 | Apache-2.0 | https://coil-kt.github.io/coil |
+| DeepSeek Harness UI (`dsh-client-ui-chat`, `dsh-client-ui-primitives` ScrollFollow & incremental Markdown patterns) | 0.4.1-alpha.1 | MIT | DeepSeek (`@deepseek-ai`) |
 
 The full text of each license is available at the project links above. Bundled JavaScript and fonts are unmodified copies from their official distributions.

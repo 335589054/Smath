@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <link rel="stylesheet" href="../vendor/katex.min.css">
+    <link rel="stylesheet" href="chat_viewport.css">
+</head>
+<body>
+<div id="chat-scroller" data-conversation-scroll>
+    <div id="chat-column">
+        <div id="history-loader" class="history-loader" style="display:none">
+            <button type="button" id="load-earlier-btn" class="load-earlier-btn">加载更早消息</button>
+        </div>
+        <div id="messages-root"></div>
+        <div id="streaming-root"></div>
+        <div id="disclaimer" class="disclaimer" style="display:none">内容由 AI 生成，请仔细甄别</div>
+    </div>
+</div>
+<script src="../vendor/marked.min.js"></script>
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/katex.min.js"></script>
+<script src="../vendor/auto-render.min.js"></script>
+<script src="chat_scroll.js"></script>
+<script src="chat_markdown.js"></script>
+<script src="chat_paint.js"></script>
+<script src="chat_app.js"></script>
+</body>
+</html>
