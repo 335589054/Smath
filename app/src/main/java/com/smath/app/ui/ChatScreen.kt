@@ -169,11 +169,44 @@ fun ChatScreen(
                             }
                         }
                         is FileAttachmentUtils.PickOutcome.Document -> {
-                            if (remainingDocs > 0) {
-                                newFiles += outcome.file
-                                remainingDocs--
-                            } else {
-                                warnings += "单条消息最多附加 ${FileAttachmentUtils.MAX_FILES_PER_MESSAGE} 个文件"
+                            val docFile = outcome.file
+                            if (docFile != null) {
+                                if (remainingDocs > 0) {
+                                    newFiles += docFile
+                                    remainingDocs--
+                                    if (outcome.imagePaths.isNotEmpty()) {
+                                        newImages += outcome.imagePaths
+                                        val baseNotice = if (outcome.imagesTruncated) {
+                                            "「${outcome.name}」共含 ${outcome.totalImages} 张内嵌图片，已提取前 ${outcome.imagePaths.size} 张"
+                                        } else {
+                                            "已从「${outcome.name}」提取 ${outcome.imagePaths.size} 张内嵌图片"
+                                        }
+                                        val skipSuffix = if (outcome.skippedImages > 0) {
+                                            "（另有 ${outcome.skippedImages} 张暂不支持的格式已跳过）"
+                                        } else {
+                                            ""
+                                        }
+                                        notices += baseNotice + skipSuffix
+                                    } else if (outcome.skippedImages > 0) {
+                                        notices += "「${outcome.name}」含 ${outcome.skippedImages} 张暂不支持的矢量图片，已提取正文文本"
+                                    }
+                                } else {
+                                    outcome.imagePaths.forEach { path -> runCatching { File(path).delete() } }
+                                    warnings += "单条消息最多附加 ${FileAttachmentUtils.MAX_FILES_PER_MESSAGE} 个文件"
+                                }
+                            } else if (outcome.imagePaths.isNotEmpty()) {
+                                newImages += outcome.imagePaths
+                                val baseNotice = if (outcome.imagesTruncated) {
+                                    "「${outcome.name}」共含 ${outcome.totalImages} 张内嵌图片，已提取前 ${outcome.imagePaths.size} 张"
+                                } else {
+                                    "已从「${outcome.name}」提取 ${outcome.imagePaths.size} 张内嵌图片"
+                                }
+                                val skipSuffix = if (outcome.skippedImages > 0) {
+                                    "（另有 ${outcome.skippedImages} 张暂不支持的格式已跳过）"
+                                } else {
+                                    ""
+                                }
+                                notices += baseNotice + skipSuffix
                             }
                         }
                         is FileAttachmentUtils.PickOutcome.Unsupported -> {
